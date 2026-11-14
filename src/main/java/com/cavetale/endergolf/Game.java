@@ -101,6 +101,7 @@ public final class Game {
     private MapReview mapReview;
     private World world;
     private final List<Cuboid> forceLoadedAreas = new ArrayList<>();
+    private final List<Cuboid> deadZones = new ArrayList<>();
     private final Map<UUID, GamePlayer> players = new HashMap<>();
     private final Set<Vec2i> scannedChunks = new HashSet<>();
     private boolean finished;
@@ -218,6 +219,9 @@ public final class Game {
         }
         for (Area area : areasFile.find("load")) {
             forceLoadedAreas.add(area.toCuboid());
+        }
+        for (Area area : areasFile.find("dead")) {
+            deadZones.add(area.toCuboid());
         }
     }
 
@@ -660,7 +664,7 @@ public final class Game {
                 gp.clearPreviewEntities();
                 final Location lastLocation = gp.getFlightBall().getLocation();
                 final Vec3i vector = Vec3i.of(lastLocation);
-                if (vector.y <= world.getMinHeight()) {
+                if (vector.y <= world.getMinHeight() || isInDeadZone(vector)) {
                     // Void
                     player.showTitle(
                         title(
@@ -1053,7 +1057,9 @@ public final class Game {
             }
             return false;
         }
-        final GroundType ground = GroundType.at(block);
+        final GroundType ground = isInDeadZone(blockVector)
+            ? GroundType.DEAD_ZONE
+            : GroundType.at(block);
         final Vector bounceVelocity = gp.getBallVelocity().clone();
         bounceVelocity.setY(bounceVelocity.getY() * -1 * ground.getBounciness());
         if (ground.isReset()) {
@@ -1573,5 +1579,12 @@ public final class Game {
         return result != null && result.getHitBlock() != null
             ? result
             : null;
+    }
+
+    public boolean isInDeadZone(Vec3i vec) {
+        for (Cuboid deadZone : deadZones) {
+            if (deadZone.contains(vec)) return true;
+        }
+        return false;
     }
 }

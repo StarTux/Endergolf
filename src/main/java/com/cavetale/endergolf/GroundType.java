@@ -33,6 +33,7 @@ public enum GroundType {
     // Reset
     WATER(0, 0, 0f, 0f, color(0x2222ff)),
     LAVA(0, 0, 0f, 0f, NamedTextColor.DARK_RED),
+    DEAD_ZONE(0, 0, 0f, 0f, NamedTextColor.DARK_PURPLE),
     ;
 
     private final double strengthFactor;
@@ -51,7 +52,8 @@ public enum GroundType {
 
     public boolean isReset() {
         return this == WATER
-            || this == LAVA;
+            || this == LAVA
+            || this == DEAD_ZONE;
     }
 
     /**
