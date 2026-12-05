@@ -26,6 +26,7 @@ public final class Games {
     }
 
     public void disable() {
+        MapVote.stop(MinigameMatchType.ENDERGOLF);
         if (task != null) {
             task.cancel();
             task = null;
@@ -59,9 +60,7 @@ public final class Games {
     }
 
     private void tick() {
-        int activeGameCount = 0;
         for (Game game : List.copyOf(worldGameMap.values())) {
-            activeGameCount += 1;
             if (game.isFinished()) {
                 removeAndDisable(game);
             } else {
@@ -73,28 +72,39 @@ public final class Games {
                 }
             }
         }
-        int notAfk = 0;
-        for (Player player : plugin.getLobby().getPlayers()) {
-            if (!AFKPlugin.isAfk(player)) notAfk += 1;
-        }
+        final boolean canStart = canStartMultiplayer(plugin.getLobby().getPlayers());
         if (MapVote.isActive(MinigameMatchType.ENDERGOLF)) {
-            if (activeGameCount > 0 || plugin.getSaveTag().isPause() || notAfk <= 1) {
+            if (!canStart) {
                 MapVote.stop(MinigameMatchType.ENDERGOLF);
             }
-        } else {
-            if (activeGameCount == 0 && !plugin.getSaveTag().isPause() && notAfk > 1) {
-                MapVote.start(MinigameMatchType.ENDERGOLF, mapVote -> {
-                        mapVote.setTitle(plugin.getTitle());
-                        mapVote.setCallback(mapVoteResult -> {
-                                final Game game = new Game(plugin, mapVoteResult.getBuildWorldWinner());
-                                for (Player player : plugin.getLobby().getPlayers()) {
-                                    game.addPlayer(player);
-                                }
-                                game.setWorldAndEnable(mapVoteResult.getLocalWorldCopy());
-                            });
-                        mapVote.setLobbyWorld(plugin.getLobby().getWorld());
-                    });
+        } else if (canStart) {
+            MapVote.start(MinigameMatchType.ENDERGOLF, mapVote -> {
+                    mapVote.setTitle(plugin.getTitle());
+                    mapVote.setCallback(mapVoteResult -> {
+                            final List<Player> lobbyPlayers = plugin.getLobby().getPlayers();
+                            if (!plugin.isEnabled() || MapVote.of(MinigameMatchType.ENDERGOLF) != mapVote || !canStartMultiplayer(lobbyPlayers)) {
+                                mapVoteResult.delete();
+                                return;
+                            }
+                            final Game game = new Game(plugin, mapVoteResult.getBuildWorldWinner());
+                            for (Player player : lobbyPlayers) {
+                                game.addPlayer(player);
+                            }
+                            game.setWorldAndEnable(mapVoteResult.getLocalWorldCopy());
+                        });
+                    mapVote.setLobbyWorld(plugin.getLobby().getWorld());
+                });
+        }
+    }
+
+    private boolean canStartMultiplayer(final List<Player> lobbyPlayers) {
+        if (!isEmpty() || plugin.getSaveTag().isPause()) return false;
+        int notAfk = 0;
+        for (Player player : lobbyPlayers) {
+            if (!AFKPlugin.isAfk(player) && ++notAfk >= 2) {
+                return true;
             }
         }
+        return false;
     }
 }
