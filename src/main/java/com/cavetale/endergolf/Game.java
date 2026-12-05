@@ -550,12 +550,7 @@ public final class Game {
                     continue;
                 }
                 final Vec3i ballVector = Vec3i.of(gp.getBallLocation());
-                final int seconds = singleplayer
-                    ? 180
-                    : ballVector.toVec2i().roundedDistance(teeVector.toVec2i()) > 8
-                    ? 60
-                    : 30;
-                final Stroke stroke = new Stroke(now, now.plusSeconds(seconds));
+                final Stroke stroke = new Stroke(now, now.plusSeconds(singleplayer ? 180 : 60));
                 safeCoinVectors.add(ballVector);
                 ensureBall(gp);
                 gp.setStroke(stroke);
