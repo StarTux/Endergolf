@@ -979,53 +979,17 @@ public final class Game {
                         .eq("mapPath", buildWorld.getPath())
                         .eq("player", gp.getUuid())
                         .findUnique();
-                    boolean didAnnounce = false;
-                    if (globalBest > 0 && strokes < globalBest) {
-                        globalBest = strokes;
-                        final Component message = textOfChildren(
-                            Mytems.GOLD_MEDAL,
-                            text(" " + gp.getName(), GREEN),
-                            text(" got a new best of all time: ", WHITE),
-                            text(strokes, GREEN)
-                        );
-                        for (Player p : getPresentPlayers()) {
-                            p.sendMessage(message);
-                        }
-                        didAnnounce = true;
-                    }
-                    final boolean didAnnounce2 = didAnnounce;
                     if (best == null) {
-                        plugin.getDatabase().insert(new SQLMapPlayerBest(buildWorld.getPath(), gp.getUuid(), gp.getStrokeCount(), new Date()));
-                        Bukkit.getScheduler().runTask(plugin, () -> {
-                                if (didAnnounce2) return;
-                                final Player player = gp.getPlayer();
-                                if (player == null) return;
-                                player.sendMessage(
-                                    textOfChildren(
-                                        text("First personal best on ", WHITE),
-                                        text(buildWorld.getName(), GREEN),
-                                        text(": ", WHITE),
-                                        text(strokes, GREEN)
-                                    )
-                                );
-                            });
+                        plugin.getDatabase().insert(new SQLMapPlayerBest(buildWorld.getPath(), gp.getUuid(), strokes, new Date()));
                     } else if (best.getStrokes() > strokes) {
                         best.setStrokes(strokes);
                         best.setTime(new Date());
                         plugin.getDatabase().update(best);
-                        Bukkit.getScheduler().runTask(plugin, () -> {
-                                if (didAnnounce2) return;
-                                final Player player = gp.getPlayer();
-                                if (player == null) return;
-                                player.sendMessage(
-                                    textOfChildren(Mytems.GOLD_MEDAL,
-                                                   text(" New personal best on ", WHITE),
-                                                   text(buildWorld.getName(), GREEN),
-                                                   text(": ", WHITE),
-                                                   text(strokes, GREEN)
-                                    )
-                                );
-                            });
+                    } else {
+                        return;
+                    }
+                    if (plugin.isEnabled()) {
+                        Bukkit.getScheduler().runTask(plugin, () -> announcePersonalBest(gp, strokes, best == null));
                     }
                 });
             final Component term = GolfScoringTerm.getComponent(strokes, par);
@@ -1218,6 +1182,36 @@ public final class Game {
             }
             return false;
         }
+    }
+
+    private void announcePersonalBest(final GamePlayer gp, final int strokes, final boolean first) {
+        if (world != null && globalBest > 0 && strokes < globalBest) {
+            globalBest = strokes;
+            final Component message = textOfChildren(
+                Mytems.GOLD_MEDAL,
+                text(" " + gp.getName(), GREEN),
+                text(" got a new best of all time: ", WHITE),
+                text(strokes, GREEN)
+            );
+            for (Player player : getPresentPlayers()) {
+                player.sendMessage(message);
+            }
+            return;
+        }
+        if (world != null && globalBest == 0) {
+            globalBest = strokes;
+        }
+        final Player player = gp.getPlayer();
+        if (player == null) return;
+        player.sendMessage(
+            textOfChildren(
+                first ? empty() : Mytems.GOLD_MEDAL,
+                text(first ? "First personal best on " : " New personal best on ", WHITE),
+                text(buildWorld.getName(), GREEN),
+                text(": ", WHITE),
+                text(strokes, GREEN)
+            )
+        );
     }
 
     /**
