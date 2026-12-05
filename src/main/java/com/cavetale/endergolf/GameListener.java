@@ -15,8 +15,10 @@ import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityExhaustionEvent;
 import org.bukkit.event.entity.EntitySpawnEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
+import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.world.ChunkLoadEvent;
+import org.bukkit.inventory.EquipmentSlot;
 
 @RequiredArgsConstructor
 public final class GameListener implements Listener {
@@ -30,6 +32,15 @@ public final class GameListener implements Listener {
     private void onPlayerInteract(PlayerInteractEvent event) {
         final Game game = Game.in(event.getPlayer().getWorld());
         if (game != null) game.onPlayerInteract(event);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    private void onPlayerInteractEntity(final PlayerInteractEntityEvent event) {
+        if (event.getHand() != EquipmentSlot.HAND) return;
+        final Game game = Game.in(event.getPlayer().getWorld());
+        if (game != null && game.onClubRightClick(event.getPlayer())) {
+            event.setCancelled(true);
+        }
     }
 
     @EventHandler(ignoreCancelled = false, priority = EventPriority.LOWEST)

@@ -560,7 +560,7 @@ public final class Game {
                     teleport(player, directAtHole(gp.getBallVector().toCenterFloorLocation(world).add(0.0, 1.0, 0.0)));
                     player.setGameMode(GameMode.ADVENTURE);
                     player.getInventory().clear();
-                    player.getInventory().setItem(0, GolfClub.createItemStack());
+                    player.getInventory().setItem(0, GolfClub.createItemStack(gp.getPower()));
                     player.getInventory().setHeldItemSlot(0);
                     player.getInventory().addItem(makeBallCompass());
                     player.getInventory().addItem(Mytems.BINOCULARS.createItemStack());
@@ -856,12 +856,6 @@ public final class Game {
             event.setCancelled(true);
         }
         final Player player = event.getPlayer();
-        final GamePlayer gp = getGamePlayer(player);
-        final boolean holdingClub = GolfClub.isClub(player.getInventory().getItemInMainHand());
-        final int tick = Bukkit.getCurrentTick();
-        if (rightClick && holdingClub && gp != null) {
-            gp.setClubRightClickTick(tick);
-        }
         if (rightClick && event.hasItem() && event.getItem().getType() == Material.COMPASS) {
             event.setCancelled(true);
             onPlayerUseCompass(player);
@@ -872,23 +866,24 @@ public final class Game {
             onPlayerUseMulligan(player);
             return;
         }
-        if (event.getHand() != EquipmentSlot.HAND || !holdingClub) return;
+        if (event.getHand() != EquipmentSlot.HAND) return;
+        if (rightClick) {
+            if (onClubRightClick(player)) event.setCancelled(true);
+            return;
+        }
+        if (!GolfClub.isClub(player.getInventory().getItemInMainHand())) return;
+        final GamePlayer gp = getGamePlayer(player);
         if (gp == null || !gp.isPlaying() || gp.getState() != GamePlayer.State.STROKE) {
             return;
         }
         // Paper can report a right-click arm swing as a left click in Adventure mode.
-        if (!rightClick && tick - gp.getClubRightClickTick() <= 1) return;
+        if (Bukkit.getCurrentTick() - gp.getClubRightClickTick() <= 1) return;
         final Vec3i ballVector = gp.getStroke().getBallVector();
         final RayTraceResult rayTrace = rayTraceBall(player, ballVector);
         if (rayTrace == null) {
             return;
         }
         event.setCancelled(true);
-        if (rightClick) {
-            gp.setPower(gp.getPower().next());
-            player.playSound(player, Sound.UI_BUTTON_CLICK, SoundCategory.MASTER, 0.5f, 1f);
-            return;
-        }
         // Stroke!
         gp.clearPreviewEntities();
         gp.getStroke().disable();
@@ -901,6 +896,23 @@ public final class Game {
         gp.setBallVelocity(velocity);
         world.playSound(ballLocation, Sound.BLOCK_NOTE_BLOCK_IRON_XYLOPHONE, SoundCategory.MASTER, 1f, 0.5f);
         world.spawnParticle(Particle.BLOCK, ballLocation.clone().add(0, 0.5, 0), 32, 0.4, 0.125, 0.4, 0.0, Material.DRAGON_EGG.createBlockData());
+    }
+
+    public boolean onClubRightClick(final Player player) {
+        final GamePlayer gp = getGamePlayer(player);
+        if (gp == null || !gp.isPlaying() || gp.getState() != GamePlayer.State.STROKE) return false;
+        final ItemStack club = player.getInventory().getItemInMainHand();
+        if (!GolfClub.isClub(club)) return false;
+        final int tick = Bukkit.getCurrentTick();
+        // A right click on a target can also send a use-item packet.
+        if (gp.getClubRightClickTick() != tick) {
+            gp.setClubRightClickTick(tick);
+            final GolfClub.Power power = gp.getPower().next();
+            gp.setPower(power);
+            club.setData(DataComponentTypes.ITEM_MODEL, power.getModel());
+            player.playSound(player, Sound.UI_BUTTON_CLICK, SoundCategory.MASTER, 0.5f, 1f);
+        }
+        return true;
     }
 
     /**
@@ -1255,6 +1267,8 @@ public final class Game {
                 }
                 break;
             case STROKE:
+                sidebar.add(textOfChildren(Mytems.MOUSE_LEFT, text(" Hit Ball", WHITE)));
+                sidebar.add(textOfChildren(Mytems.MOUSE_RIGHT, text(" Change Power", WHITE)));
                 final Component turn = textOfChildren(
                     text("You're Up", GREEN),
                     text(" | Power: ", GRAY),
