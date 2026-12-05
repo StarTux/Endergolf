@@ -498,7 +498,8 @@ public final class Game {
             totalPlaying = 0;
             totalNotFinished = 0;
             for (GamePlayer gp : players.values()) {
-                tickPlay(gp);
+                final Player player = gp.getPlayer();
+                tickPlay(gp, player);
                 gp.setWaitingFor(null);
                 if (gp.isPlaying()) {
                     totalPlaying += 1;
@@ -509,7 +510,8 @@ public final class Game {
                         totalNotFinished += 1;
                     }
                 }
-                if (gp.getState() == GamePlayer.State.WAIT && gp.getWaitingSince() != null && gp.getPlayer() != null && now.isAfter(gp.getStrokeCooldown())) {
+                if (gp.isPlaying() && gp.getState() == GamePlayer.State.WAIT && gp.getWaitingSince() != null
+                    && player != null && world.equals(player.getWorld()) && now.isAfter(gp.getStrokeCooldown())) {
                     waitingPlayers.add(gp);
                 }
                 if (gp.getStroke() != null) {
@@ -612,8 +614,7 @@ public final class Game {
         }
     }
 
-    private void tickPlay(GamePlayer gp) {
-        final Player player = gp.getPlayer();
+    private void tickPlay(final GamePlayer gp, final Player player) {
         if (player == null || !world.equals(player.getWorld())) {
             // Player is offline
             // Record offline time
@@ -639,7 +640,7 @@ public final class Game {
             }
             return;
         }
-        assert player != null;
+        gp.setOfflineSince(null);
         switch (gp.getState()) {
         case WAIT:
             // Switching from WAIT to STROKE is handled outside this
@@ -1532,19 +1533,16 @@ public final class Game {
             case PLAY:
                 gp.setPlaying(false);
                 if (gp.getState() == GamePlayer.State.STROKE) {
-                    gp.setState(GamePlayer.State.WAIT);
                     gp.getStroke().disable();
                     gp.setStroke(null);
-                    gp.clearPreviewEntities();
                 }
-                if (gp.getState() == GamePlayer.State.FLIGHT) {
-                    if (gp.getFlightBall() != null) {
-                        gp.getFlightBall().remove();
-                        gp.setFlightBall(null);
-                    }
+                if (gp.getFlightBall() != null) {
+                    gp.getFlightBall().remove();
+                    gp.setFlightBall(null);
                 }
                 gp.clearPreviewEntities();
-                gp.setPlaying(false);
+                gp.setState(GamePlayer.State.SPECTATE);
+                break;
             case END: break;
             default: break;
             }
