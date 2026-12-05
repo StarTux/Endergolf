@@ -17,6 +17,7 @@ import org.bukkit.entity.ItemDisplay;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.SulfurCube;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.util.BoundingBox;
 import org.bukkit.util.Transformation;
 import org.bukkit.util.Vector;
 import org.joml.AxisAngle4f;
@@ -55,8 +56,10 @@ public final class GamePlayer {
     // Flight
     private SulfurCube ball;
     private Location lastFlightLocation;
+    private GroundContact lastGroundContact;
     private Instant flightStart;
     private int settledTicks;
+
     // Finished
     private Instant finishedSince;
     private boolean winner;
@@ -67,6 +70,8 @@ public final class GamePlayer {
     // Coins
     private Instant coinCooldown;
     private final Map<Vec3i, ItemDisplay> coins = new HashMap<>();
+
+    record GroundContact(Location location, BoundingBox bounds) { }
 
     public enum State {
         INIT,

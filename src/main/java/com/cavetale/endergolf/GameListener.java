@@ -8,6 +8,7 @@ import io.papermc.paper.event.entity.EntityKnockbackEvent;
 import io.papermc.paper.event.player.PrePlayerAttackEntityEvent;
 import lombok.RequiredArgsConstructor;
 import org.bukkit.Bukkit;
+import org.bukkit.GameEvent;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.FallingBlock;
 import org.bukkit.entity.Player;
@@ -24,6 +25,7 @@ import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.world.ChunkLoadEvent;
+import org.bukkit.event.world.GenericGameEvent;
 import org.bukkit.inventory.EquipmentSlot;
 
 @RequiredArgsConstructor
@@ -71,6 +73,13 @@ public final class GameListener implements Listener {
     @EventHandler
     private void onEntityKnockback(final EntityKnockbackEvent event) {
         if (isGolfBall(event.getEntity())) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    private void onBounce(final GenericGameEvent event) {
+        if (event.isAsynchronous() || event.getEvent() != GameEvent.BOUNCE || !(event.getEntity() instanceof SulfurCube ball)) return;
+        final Game game = Game.in(event.getWorld());
+        if (game != null) game.recordBounce(ball);
     }
 
     @EventHandler

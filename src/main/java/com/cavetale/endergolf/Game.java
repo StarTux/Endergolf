@@ -15,6 +15,7 @@ import com.cavetale.endergolf.sql.SQLMapPlayerBest;
 import com.cavetale.magicmap.event.MagicMapCursorEvent;
 import com.cavetale.mytems.Mytems;
 import com.cavetale.mytems.item.font.Glyph;
+import com.cavetale.mytems.util.Collision;
 import com.cavetale.mytems.util.Entities;
 import com.winthier.creative.BuildWorld;
 import com.winthier.creative.file.Files;
@@ -805,6 +806,7 @@ public final class Game {
         gp.setState(GamePlayer.State.FLIGHT);
         gp.setStrokeCount(gp.getStrokeCount() + 1);
         gp.setLastFlightLocation(ball.getLocation());
+        gp.setLastGroundContact(null);
         gp.setFlightStart(now);
         gp.setSettledTicks(0);
         ball.setGravity(true);
@@ -1020,6 +1022,7 @@ public final class Game {
             return;
         }
         if (location.getY() <= world.getMinHeight() || ball.isInWater() || ball.isInLava() || isInDeadZone(Vec3i.of(location))) {
+            recordContactBeforeHazard(gp, location, movement, ball.getBoundingBox());
             resetBall(gp, player, "Ball landed in a hazard");
             return;
         }
@@ -1031,7 +1034,11 @@ public final class Game {
         resizeBall(ball, location);
         gp.setLastFlightLocation(location);
         if (!Vec3i.of(previous).equals(Vec3i.of(location))) updateBallCompass(player, gp);
-        final Block support = BallPreview.findSupport(world, ball.getBoundingBox());
+        final BoundingBox bounds = ball.getBoundingBox();
+        final Block support = BallPreview.findSupport(world, bounds);
+        if (support != null && (ball.isOnGround() || Math.abs(movement.getY()) < 0.04)) {
+            recordGroundContact(gp, ball.getLocation(), bounds);
+        }
         if (support != null && movement.lengthSquared() < 0.0004 && ball.getVelocity().lengthSquared() < 0.01) {
             gp.setSettledTicks(gp.getSettledTicks() + 1);
             if (gp.getSettledTicks() < 5) return;
@@ -1043,6 +1050,7 @@ public final class Game {
             }
             gp.setPreviousBallLocation(gp.getBallLocation());
             gp.setBallLocation(location);
+            gp.setLastGroundContact(null);
             ball.setGravity(false);
             ball.setVelocity(new Vector());
             gp.setDistance(Vec3i.of(location).toVec2i().roundedDistance(holeArea.getCenter().toVec2i()));
@@ -1059,13 +1067,86 @@ public final class Game {
         }
     }
 
+    void recordBounce(final SulfurCube ball) {
+        if (!ball.isOnGround() || ball.isInWater() || ball.isInLava()) return;
+        for (GamePlayer gp : players.values()) {
+            if (gp.getState() == GamePlayer.State.FLIGHT && ball.equals(gp.getBall())) {
+                final BoundingBox bounds = ball.getBoundingBox();
+                final Block support = BallPreview.findSupport(world, bounds);
+                if (support != null) recordGroundContact(gp, ball.getLocation(), bounds);
+                return;
+            }
+        }
+    }
+
+    private void recordContactBeforeHazard(final GamePlayer gp, final Location location, final Vector movement, final BoundingBox bounds) {
+        final double distance = movement.length();
+        if (distance == 0.0 || distance > 4.0) return;
+        final int samples = Math.max(2, (int) Math.ceil(distance / 0.1));
+        for (int i = 1; i <= samples; i += 1) {
+            final Vector offset = movement.clone().multiply(-(double) i / (double) samples);
+            final Location candidate = location.clone().add(offset);
+            final BoundingBox candidateBounds = bounds.clone().shift(offset);
+            if (BallPreview.chunksLoaded(world, candidateBounds)
+                && BallPreview.findSupport(world, candidateBounds) != null
+                && recordGroundContact(gp, candidate, candidateBounds)) {
+                return;
+            }
+        }
+    }
+
+    private boolean recordGroundContact(final GamePlayer gp, final Location location, final BoundingBox bounds) {
+        if (isSafeGroundContact(location, bounds)) {
+            gp.setLastGroundContact(new GamePlayer.GroundContact(location, bounds));
+            return true;
+        }
+        return false;
+    }
+
+    private boolean isSafeGroundContact(final Location location, final BoundingBox bounds) {
+        if (location.getY() <= world.getMinHeight() || holeArea.contains(location)) return false;
+        final BoundingBox interior = bounds.clone().expand(-0.0001);
+        if (!BallPreview.chunksLoaded(world, interior) || Collision.collidesWithBlock(world, interior)) return false;
+        for (Cuboid deadZone : deadZones) {
+            if (deadZone.toBoundingBox().overlaps(interior)) return false;
+        }
+        final Vector min = interior.getMin();
+        final Vector max = interior.getMax();
+        for (int x = min.getBlockX(); x <= max.getBlockX(); x += 1) {
+            for (int y = min.getBlockY(); y <= max.getBlockY(); y += 1) {
+                for (int z = min.getBlockZ(); z <= max.getBlockZ(); z += 1) {
+                    if (isWet(world.getBlockAt(x, y, z))) return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean isWet(final Block block) {
+        return block.isLiquid() || block.getType() == Material.BUBBLE_COLUMN
+            || block.getBlockData() instanceof Waterlogged waterlogged && waterlogged.isWaterlogged();
+    }
+
     private void resetBall(final GamePlayer gp, final Player player, final String message) {
+        final GamePlayer.GroundContact contact = gp.getLastGroundContact();
+        gp.setLastGroundContact(null);
+        boolean rescued = false;
+        if (contact != null && BallPreview.chunksLoaded(world, contact.bounds())) {
+            final Block support = BallPreview.findSupport(world, contact.bounds());
+            if (support != null && isSafeGroundContact(contact.location(), contact.bounds())) {
+                gp.setPreviousBallLocation(gp.getBallLocation());
+                gp.setPreviousBallMaterial(gp.getBallMaterial());
+                gp.setBallLocation(contact.location());
+                gp.setDistance(Vec3i.of(contact.location()).toVec2i().roundedDistance(holeArea.getCenter().toVec2i()));
+                rescued = true;
+            }
+        }
         removeBall(gp);
         gp.setState(GamePlayer.State.WAIT);
         gp.setWaitingSince(now);
         gp.setStrokeCooldown(now.plusSeconds(3));
         updateBallCompass(player, gp);
-        player.sendMessage(text(message + ". Returning to your last lie.", RED));
+        player.sendMessage(text(message + (rescued ? ". Ball rescued at its last safe ground contact." : ". Returning to your last lie."), RED));
     }
 
     private void updateVisibility() {

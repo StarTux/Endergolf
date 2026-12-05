@@ -119,7 +119,7 @@ final class BallPreview {
         return bounciness;
     }
 
-    private static boolean chunksLoaded(final World world, final BoundingBox box) {
+    static boolean chunksLoaded(final World world, final BoundingBox box) {
         for (int x = box.getMin().getBlockX() >> 4; x <= box.getMax().getBlockX() >> 4; x += 1) {
             for (int z = box.getMin().getBlockZ() >> 4; z <= box.getMax().getBlockZ() >> 4; z += 1) {
                 if (!world.isChunkLoaded(x, z)) return false;
