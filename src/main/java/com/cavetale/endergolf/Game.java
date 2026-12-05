@@ -61,6 +61,7 @@ import org.bukkit.entity.FallingBlock;
 import org.bukkit.entity.Player;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.map.MapCursor;
 import org.bukkit.potion.PotionEffect;
@@ -559,9 +560,8 @@ public final class Game {
                     teleport(player, directAtHole(gp.getBallVector().toCenterFloorLocation(world).add(0.0, 1.0, 0.0)));
                     player.setGameMode(GameMode.ADVENTURE);
                     player.getInventory().clear();
-                    for (GolfClub club : GolfClub.values()) {
-                        player.getInventory().setItem(club.ordinal(), club.createItemStack());
-                    }
+                    player.getInventory().setItem(0, GolfClub.createItemStack());
+                    player.getInventory().setHeldItemSlot(0);
                     player.getInventory().addItem(makeBallCompass());
                     player.getInventory().addItem(Mytems.BINOCULARS.createItemStack());
                     player.getInventory().setItemInOffHand(Mytems.MAGIC_MAP.createItemStack());
@@ -770,25 +770,23 @@ public final class Game {
     /**
      * Give the player a preview of where their ball might fly if they
      * hit it.  We do not show a preview if the player does not target
-     * the ball or does not hold a club.
+     * the ball or does not hold the club.
      *
      * @param gp the GamePlayer
-     * @param the player
-     * @param the stroke
-     * @return true of the preview was drawn, false otherwise.
+     * @param player the player
+     * @param stroke the current stroke
+     * @return true if the preview was drawn
      */
-    private boolean drawStrokePreview(GamePlayer gp, Player player, Stroke stroke) {
+    private boolean drawStrokePreview(final GamePlayer gp, final Player player, final Stroke stroke) {
         final Duration totalStrokeTime = Duration.between(stroke.getStartTime(), stroke.getEndTime());
         final Duration remainingStrokeTime = Duration.between(now, stroke.getEndTime());
         gp.setStrokeProgress((float) remainingStrokeTime.toMillis() / (float) totalStrokeTime.toMillis());
+        if (!GolfClub.isClub(player.getInventory().getItemInMainHand())) return false;
         final RayTraceResult rayTrace = rayTraceBall(player, stroke.getBallVector());
         if (rayTrace == null) {
             return false;
         }
-        final GolfClub club = GolfClub.ofMaterial(player.getInventory().getItemInMainHand().getType());
-        if (club == null) return false;
-        final Vector velocity = getBallVelocity(rayTrace.getHitPosition(), stroke.getBallVector(), club, gp.getGroundType());
-        final Location playerEyeLocation = player.getEyeLocation();
+        final Vector velocity = getBallVelocity(rayTrace.getHitPosition(), stroke.getBallVector(), gp);
         Location location = stroke.getBallVector().toCenterFloorLocation(world);
         gp.prepareNewPreview();
         for (int i = 0; i < 100 && location.isChunkLoaded(); i += 1) {
@@ -850,57 +848,54 @@ public final class Game {
         return location;
     }
 
-    public void onPlayerInteract(PlayerInteractEvent event) {
-        switch (event.getAction()) {
-        case RIGHT_CLICK_BLOCK:
-        case LEFT_CLICK_BLOCK:
-        case RIGHT_CLICK_AIR:
-        case LEFT_CLICK_AIR:
-            // OK
-            // Adventure GameMode appears to always send
-            // RIGHT_CLICK_BLOCK followed by LEFT_CLICK_BLOCK when the
-            // player right clicks a block.
-            break;
-        default:
-            return;
-        }
-        if (event.hasBlock() && event.getAction() == Action.RIGHT_CLICK_BLOCK && event.getClickedBlock().getType() == Material.DRAGON_EGG) {
+    public void onPlayerInteract(final PlayerInteractEvent event) {
+        final Action action = event.getAction();
+        final boolean rightClick = action == Action.RIGHT_CLICK_BLOCK || action == Action.RIGHT_CLICK_AIR;
+        if (!rightClick && action != Action.LEFT_CLICK_BLOCK && action != Action.LEFT_CLICK_AIR) return;
+        if (action == Action.RIGHT_CLICK_BLOCK && event.hasBlock() && event.getClickedBlock().getType() == Material.DRAGON_EGG) {
             event.setCancelled(true);
-        }
-        if (event.hasItem() && (event.getAction() == Action.RIGHT_CLICK_BLOCK || event.getAction() == Action.RIGHT_CLICK_AIR) && event.getItem().getType() == Material.COMPASS) {
-            event.setCancelled(true);
-            onPlayerUseCompass(event.getPlayer());
-            return;
-        }
-        if (event.hasItem() && (event.getAction() == Action.RIGHT_CLICK_BLOCK || event.getAction() == Action.RIGHT_CLICK_AIR) && event.getItem().getType() == Material.ARROW) {
-            event.setCancelled(true);
-            onPlayerUseMulligan(event.getPlayer());
-            return;
-        }
-        if (!event.hasItem()) {
-            return;
         }
         final Player player = event.getPlayer();
         final GamePlayer gp = getGamePlayer(player);
+        final boolean holdingClub = GolfClub.isClub(player.getInventory().getItemInMainHand());
+        final int tick = Bukkit.getCurrentTick();
+        if (rightClick && holdingClub && gp != null) {
+            gp.setClubRightClickTick(tick);
+        }
+        if (rightClick && event.hasItem() && event.getItem().getType() == Material.COMPASS) {
+            event.setCancelled(true);
+            onPlayerUseCompass(player);
+            return;
+        }
+        if (rightClick && event.hasItem() && event.getItem().getType() == Material.ARROW) {
+            event.setCancelled(true);
+            onPlayerUseMulligan(player);
+            return;
+        }
+        if (event.getHand() != EquipmentSlot.HAND || !holdingClub) return;
         if (gp == null || !gp.isPlaying() || gp.getState() != GamePlayer.State.STROKE) {
             return;
         }
+        // Paper can report a right-click arm swing as a left click in Adventure mode.
+        if (!rightClick && tick - gp.getClubRightClickTick() <= 1) return;
         final Vec3i ballVector = gp.getStroke().getBallVector();
         final RayTraceResult rayTrace = rayTraceBall(player, ballVector);
         if (rayTrace == null) {
             return;
         }
-        final GolfClub club = GolfClub.ofMaterial(event.getItem().getType());
-        if (club == null) {
+        event.setCancelled(true);
+        if (rightClick) {
+            gp.setPower(gp.getPower().next());
+            player.playSound(player, Sound.UI_BUTTON_CLICK, SoundCategory.MASTER, 0.5f, 1f);
             return;
         }
         // Stroke!
-        event.setCancelled(true);
+        gp.clearPreviewEntities();
         gp.getStroke().disable();
         gp.setStroke(null);
         gp.setState(GamePlayer.State.FLIGHT);
         gp.setStrokeCount(gp.getStrokeCount() + 1);
-        final Vector velocity = getBallVelocity(rayTrace.getHitPosition(), ballVector, club, gp.getGroundType());
+        final Vector velocity = getBallVelocity(rayTrace.getHitPosition(), ballVector, gp);
         final Location ballLocation = ballVector.toCenterFloorLocation(world);
         gp.setFlightBall(spawnBall(ballLocation, velocity));
         gp.setBallVelocity(velocity);
@@ -1199,31 +1194,10 @@ public final class Game {
         );
     }
 
-    /**
-     * Get the direction that the ball will take after being struck at
-     * the given point.
-     *
-     * @param hitPoint where the ball was hit
-     * @param ballVector the block coordinates of the ball
-     * @return the direction as a unit vector
-     */
-    public Vector getBallVelocity(Vector hitPoint, Vec3i ballVector, GolfClub club, GroundType ground) {
-        final double millis = (double) (System.nanoTime() / 1_000_000L);
+    private Vector getBallVelocity(final Vector hitPoint, final Vec3i ballVector, final GamePlayer gp) {
         final Vector ballCenter = ballVector.toVector().add(new Vector(0.5, 1.125, 0.5));
-        Vector direction = ballCenter.subtract(hitPoint).normalize();
-        if (ground.getWiggle() > 0) {
-            Location location = new Location(world, 0, 0, 0);
-            location.setDirection(direction);
-            final double timef = 0.001;
-            final float scalef = 0.5f * (float) (Math.sin(millis * 0.00125 + 11) + 1) * ground.getWiggleSpeed();
-            location.setYaw(location.getYaw() + (float) Math.cos(millis * timef) * 22.5f * scalef * ground.getWiggle());
-            location.setPitch(location.getPitch() + (float) Math.sin(millis * timef) * 11.25f * scalef * ground.getWiggle());
-            direction = location.getDirection();
-        }
-        final double timeFactor = 0.5 * (Math.sin(millis * 0.002) + 1.0);
-        final double strength = (club.getStrength() - (timeFactor * club.getStrengthFactor()))
-            * ground.getStrengthFactor();
-        return direction.multiply(strength);
+        final double strength = gp.getPower().getStrength() * gp.getGroundType().getStrengthFactor();
+        return ballCenter.subtract(hitPoint).normalize().multiply(strength);
     }
 
     public FallingBlock spawnBall(Location location, Vector velocity) {
@@ -1281,7 +1255,12 @@ public final class Game {
                 }
                 break;
             case STROKE:
-                event.bossbar(PlayerHudPriority.HIGH, text("You're Up", GREEN), BossBar.Color.GREEN, BossBar.Overlay.NOTCHED_20, gp.getStrokeProgress());
+                final Component turn = textOfChildren(
+                    text("You're Up", GREEN),
+                    text(" | Power: ", GRAY),
+                    text(gp.getPower().getDisplayName(), WHITE)
+                );
+                event.bossbar(PlayerHudPriority.HIGH, turn, BossBar.Color.GREEN, BossBar.Overlay.NOTCHED_20, gp.getStrokeProgress());
                 break;
             case FLIGHT:
                 event.bossbar(PlayerHudPriority.HIGH, text("Look at It Go!", GREEN), BossBar.Color.WHITE, BossBar.Overlay.PROGRESS, 1f);

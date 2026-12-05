@@ -17,30 +17,28 @@ import static net.kyori.adventure.text.format.TextColor.color;
 @Getter
 @RequiredArgsConstructor
 public enum GroundType {
-    TEE(1.0, 0, 0f, 0f, NamedTextColor.GOLD),
+    TEE(1.0, 0, NamedTextColor.GOLD),
     // Easy
-    GREEN(1.0, 0.5, 0.125f, 0.5f, NamedTextColor.GREEN), // perfect, aka Fairway
-    WOOD(1.0, 0.5, 0.25f, 0.5f, color(0xa47449)),
-    SMOOTH(1.0, 0.5, 0.125f, 0.5f, NamedTextColor.BLUE),
+    GREEN(1.0, 0.5, NamedTextColor.GREEN), // perfect, aka Fairway
+    WOOD(1.0, 0.5, color(0xa47449)),
+    SMOOTH(1.0, 0.5, NamedTextColor.BLUE),
     // Medium
-    ROUGH(0.9, 0, 0.0f, 1.5f, NamedTextColor.DARK_GREEN), // tall grass
-    HARDPAN(0.9, 0.35, 0.25f, 0.5f, color(0xf4a460)), // dirt
-    ROCKS(1.0, 0.5, 0.5f, 1f, NamedTextColor.DARK_GRAY), // stone
+    ROUGH(0.9, 0, NamedTextColor.DARK_GREEN), // tall grass
+    HARDPAN(0.9, 0.35, color(0xf4a460)), // dirt
+    ROCKS(1.0, 0.5, NamedTextColor.DARK_GRAY), // stone
     // Hard
-    SAND(0.65, 0, 0.25f, 1f, NamedTextColor.YELLOW),
-    MUD(0.5, 0, 0.5f, 1.5f, color(0xa52a2a)),
-    BOUNCY(1.0, 1.25, 1.0f, 2f, color(0x00ff00)),
-    STICKY(1, 0, 0, 0, NamedTextColor.GOLD),
+    SAND(0.65, 0, NamedTextColor.YELLOW),
+    MUD(0.5, 0, color(0xa52a2a)),
+    BOUNCY(1.0, 1.25, color(0x00ff00)),
+    STICKY(1, 0, NamedTextColor.GOLD),
     // Reset
-    WATER(0, 0, 0f, 0f, color(0x2222ff)),
-    LAVA(0, 0, 0f, 0f, NamedTextColor.DARK_RED),
-    DEAD_ZONE(0, 0, 0f, 0f, NamedTextColor.DARK_PURPLE),
+    WATER(0, 0, color(0x2222ff)),
+    LAVA(0, 0, NamedTextColor.DARK_RED),
+    DEAD_ZONE(0, 0, NamedTextColor.DARK_PURPLE),
     ;
 
     private final double strengthFactor;
     private final double bounciness;
-    private final float wiggle;
-    private final float wiggleSpeed;
     private final TextColor color;
 
     public String getDisplayName() {
