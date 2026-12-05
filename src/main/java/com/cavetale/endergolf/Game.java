@@ -57,7 +57,6 @@ import org.bukkit.block.Block;
 import org.bukkit.block.BlockState;
 import org.bukkit.block.Sign;
 import org.bukkit.block.sign.Side;
-import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.FallingBlock;
 import org.bukkit.entity.Player;
 import org.bukkit.event.block.Action;
@@ -195,7 +194,6 @@ public final class Game {
         world.setGameRule(GameRule.DO_WEATHER_CYCLE, false);
         world.setGameRule(GameRule.FALL_DAMAGE, false);
         world.setGameRule(GameRule.DROWNING_DAMAGE, false);
-        world.setGameRule(GameRule.LOCATOR_BAR, true);
         world.setGameRule(GameRule.PVP, false);
         world.setGameRule(GameRule.FIRE_DAMAGE, false);
         world.setViewDistance(32);
@@ -276,6 +274,7 @@ public final class Game {
         }
         final Vec3i holeCenter = holeArea.getCenter();
         holeLocation = holeCenter.toCenterFloorLocation(world);
+        holeLocation.setYaw(180f); // MagicMap Icon
         // Force load all chunks
         final Set<Vec2i> forceLoadedChunks = new HashSet<>();
         forceLoadedChunks.add(teeVector.blockToChunk());
@@ -291,20 +290,6 @@ public final class Game {
                     scanChunk(chunk);
                 });
         }
-        final Vec2i holeChunk = holeCenter.blockToChunk();
-        world.getChunkAtAsync(holeChunk.x, holeChunk.z, (Consumer<Chunk>) chunk -> {
-                if (world == null) return;
-                holeLocation.setYaw(180f); // MagicMap Icon
-                spawning = true;
-                world.spawn(holeLocation, ArmorStand.class, e -> {
-                        e.setInvisible(true);
-                        e.setGravity(false);
-                        e.getAttribute(Attribute.WAYPOINT_TRANSMIT_RANGE).setBaseValue(60.000);
-                    });
-                spawning = false;
-                chunk.addPluginChunkTicket(plugin);
-                scanChunk(chunk);
-            });
         // Compute distance and par
         final int distance = teeVector.toVec2i().roundedDistance(holeArea.getCenter().toVec2i());
         if (par == 0) {
@@ -323,7 +308,6 @@ public final class Game {
             teleport(player, directAtHole(world.getSpawnLocation()));
             player.getInventory().clear();
             player.setGameMode(GameMode.SPECTATOR);
-            player.getAttribute(Attribute.WAYPOINT_TRANSMIT_RANGE).setBaseValue(0.0);
         }
         if (players.isEmpty()) {
             throw new IllegalStateException("[" + getWorldName() + "] No players");
@@ -1316,14 +1300,6 @@ public final class Game {
         }
         sidebar.addAll(scoreLines);
         event.sidebar(PlayerHudPriority.HIGH, sidebar);
-    }
-
-    public void onPlayerChangedWorld(Player player) {
-        player.getAttribute(Attribute.WAYPOINT_TRANSMIT_RANGE).setBaseValue(0.0);
-    }
-
-    public void onPlayerJoin(Player player) {
-        player.getAttribute(Attribute.WAYPOINT_TRANSMIT_RANGE).setBaseValue(0.0);
     }
 
     public void onMagicMapCursor(MagicMapCursorEvent event) {

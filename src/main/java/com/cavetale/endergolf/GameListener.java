@@ -14,10 +14,8 @@ import org.bukkit.event.entity.EntityChangeBlockEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityExhaustionEvent;
 import org.bukkit.event.entity.EntitySpawnEvent;
-import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
-import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.world.ChunkLoadEvent;
 
 @RequiredArgsConstructor
@@ -75,20 +73,6 @@ public final class GameListener implements Listener {
         final Game game = Game.in(event.getPlayer().getWorld());
         if (game == null) return;
         game.onPlayerHud(event);
-    }
-
-    @EventHandler
-    private void onPlayerChangedWorld(PlayerChangedWorldEvent event) {
-        final Game game = Game.in(event.getPlayer().getWorld());
-        if (game == null) return;
-        game.onPlayerChangedWorld(event.getPlayer());
-    }
-
-    @EventHandler
-    private void onPlayerJoin(PlayerJoinEvent event) {
-        final Game game = Game.in(event.getPlayer().getWorld());
-        if (game == null) return;
-        game.onPlayerJoin(event.getPlayer());
     }
 
     @EventHandler
