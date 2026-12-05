@@ -13,9 +13,9 @@ import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
-import org.bukkit.entity.FallingBlock;
 import org.bukkit.entity.ItemDisplay;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.SulfurCube;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.Transformation;
 import org.bukkit.util.Vector;
@@ -36,27 +36,28 @@ public final class GamePlayer {
     private boolean disqualified;
     private boolean obsolete;
     private State state = State.INIT;
-    private Vec3i bounceVector;
-    private Vec3i ballVector;
-    private Vec3i previousBallVector;
+    private Location ballLocation;
+    private Location previousBallLocation;
+    private Material ballMaterial = Material.GRASS_BLOCK;
+    private Material previousBallMaterial;
     private int distance;
     // Wait
     private Instant waitingSince;
     private Instant offlineSince;
     private Instant strokeCooldown = Instant.EPOCH;
-    private String waitingFor;
     // Stroke
     private Stroke stroke;
     private int strokeCount;
     private GolfClub.Power power = GolfClub.Power.MEDIUM;
     private int clubRightClickTick = -2;
-    private GroundType groundType = GroundType.TEE;
     private float strokeProgress; // bossbar
     private final List<ItemDisplay> previewEntities = new ArrayList<>();
     private int previewEntitySize;
     // Flight
-    private FallingBlock flightBall;
-    private Vector ballVelocity; // debugging
+    private SulfurCube ball;
+    private Location lastFlightLocation;
+    private Instant flightStart;
+    private int settledTicks;
     // Finished
     private Instant finishedSince;
     private boolean winner;

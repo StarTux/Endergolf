@@ -2,14 +2,20 @@ package com.cavetale.endergolf;
 
 import com.cavetale.core.event.hud.PlayerHudEvent;
 import com.cavetale.magicmap.event.MagicMapCursorEvent;
+import io.papermc.paper.event.entity.EntityCollideWithEntityEvent;
+import io.papermc.paper.event.entity.EntityIgniteEvent;
+import io.papermc.paper.event.entity.EntityKnockbackEvent;
+import io.papermc.paper.event.player.PrePlayerAttackEntityEvent;
 import lombok.RequiredArgsConstructor;
 import org.bukkit.Bukkit;
-import org.bukkit.Material;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.FallingBlock;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.SulfurCube;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.BlockShearEntityEvent;
 import org.bukkit.event.entity.EntityChangeBlockEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityExhaustionEvent;
@@ -36,46 +42,63 @@ public final class GameListener implements Listener {
 
     @EventHandler(priority = EventPriority.LOWEST)
     private void onPlayerInteractEntity(final PlayerInteractEntityEvent event) {
-        if (event.getHand() != EquipmentSlot.HAND) return;
         final Game game = Game.in(event.getPlayer().getWorld());
-        if (game != null && game.onClubRightClick(event.getPlayer())) {
+        if (game == null) return;
+        if ((event.getHand() == EquipmentSlot.HAND && game.onClubRightClick(event.getPlayer())) || game.isGolfBall(event.getRightClicked())) {
             event.setCancelled(true);
         }
     }
 
-    @EventHandler(ignoreCancelled = false, priority = EventPriority.LOWEST)
-    private void onEntityChangeBlock(EntityChangeBlockEvent event) {
-        final Game game = Game.in(event.getEntity().getWorld());
-        if (game == null) return;
-        if (!(event.getEntity() instanceof FallingBlock falling)) return;
-        if (falling.getBlockData().getMaterial() == Material.DRAGON_EGG) {
-            if (event.getTo() == Material.DRAGON_EGG) {
-                if (!game.onBallLand(falling, event.getBlock())) {
-                    event.setCancelled(true);
-                    falling.remove();
-                }
-            } else {
+    @EventHandler(priority = EventPriority.LOWEST)
+    private void onPrePlayerAttackEntity(final PrePlayerAttackEntityEvent event) {
+        final Game game = Game.in(event.getPlayer().getWorld());
+        if (game == null || !game.isGolfBall(event.getAttacked())) return;
+        event.setCancelled(true);
+        game.hitBall(event.getPlayer(), event.getAttacked());
+    }
+
+    @EventHandler
+    private void onEntityCollideWithEntity(final EntityCollideWithEntityEvent event) {
+        for (Entity entity : event.getEntities()) {
+            if (isGolfBall(entity)) {
                 event.setCancelled(true);
-                falling.remove();
+                return;
             }
-        } else if (event.getTo().isAir()) {
-            // Avoid falling blocks.
+        }
+    }
+
+    @EventHandler
+    private void onEntityKnockback(final EntityKnockbackEvent event) {
+        if (isGolfBall(event.getEntity())) event.setCancelled(true);
+    }
+
+    @EventHandler
+    private void onEntityIgnite(final EntityIgniteEvent event) {
+        if (isGolfBall(event.getEntity())) event.setCancelled(true);
+    }
+
+    @EventHandler
+    private void onBlockShearEntity(final BlockShearEntityEvent event) {
+        if (isGolfBall(event.getEntity())) event.setCancelled(true);
+    }
+
+    private boolean isGolfBall(final Entity entity) {
+        if (!(entity instanceof SulfurCube)) return false;
+        final Game game = Game.in(entity.getWorld());
+        return game != null && game.isGolfBall(entity);
+    }
+
+    @EventHandler(ignoreCancelled = true, priority = EventPriority.LOWEST)
+    private void onEntityChangeBlock(final EntityChangeBlockEvent event) {
+        if (event.getEntity() instanceof FallingBlock && event.getTo().isAir() && Game.in(event.getEntity().getWorld()) != null) {
             event.setCancelled(true);
         }
     }
 
-    /**
-     * Avoid falling blocks.
-     */
     @EventHandler(ignoreCancelled = true, priority = EventPriority.LOWEST)
-    private void onEntitySpawn(EntitySpawnEvent event) {
-        final Game game = Game.in(event.getEntity().getWorld());
-        if (game == null) return;
-        if (game.isSpawning()) return;
-        switch (event.getEntity().getType()) {
-        case FALLING_BLOCK:
+    private void onEntitySpawn(final EntitySpawnEvent event) {
+        if (event.getEntity() instanceof FallingBlock && Game.in(event.getEntity().getWorld()) != null) {
             event.setCancelled(true);
-        default: break;
         }
     }
 
@@ -102,6 +125,10 @@ public final class GameListener implements Listener {
 
     @EventHandler
     private void onEntityDamage(EntityDamageEvent event) {
+        if (isGolfBall(event.getEntity())) {
+            event.setCancelled(true);
+            return;
+        }
         if (!(event.getEntity() instanceof Player player)) return;
         final Game game = Game.in(event.getEntity().getWorld());
         if (game == null) return;

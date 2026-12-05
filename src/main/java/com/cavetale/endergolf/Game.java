@@ -15,12 +15,15 @@ import com.cavetale.endergolf.sql.SQLMapPlayerBest;
 import com.cavetale.magicmap.event.MagicMapCursorEvent;
 import com.cavetale.mytems.Mytems;
 import com.cavetale.mytems.item.font.Glyph;
-import com.cavetale.mytems.util.Collision;
 import com.cavetale.mytems.util.Entities;
 import com.winthier.creative.BuildWorld;
 import com.winthier.creative.file.Files;
 import com.winthier.creative.review.MapReview;
 import io.papermc.paper.datacomponent.DataComponentTypes;
+import io.papermc.paper.registry.RegistryAccess;
+import io.papermc.paper.registry.RegistryKey;
+import io.papermc.paper.registry.TypedKey;
+import io.papermc.paper.registry.keys.tags.ItemTypeTagKeys;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -43,7 +46,6 @@ import net.kyori.adventure.title.Title;
 import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
 import org.bukkit.Difficulty;
-import org.bukkit.FluidCollisionMode;
 import org.bukkit.GameMode;
 import org.bukkit.GameRule;
 import org.bukkit.Location;
@@ -57,12 +59,15 @@ import org.bukkit.block.Block;
 import org.bukkit.block.BlockState;
 import org.bukkit.block.Sign;
 import org.bukkit.block.sign.Side;
-import org.bukkit.entity.FallingBlock;
+import org.bukkit.block.data.Waterlogged;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.SulfurCube;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.ItemType;
 import org.bukkit.map.MapCursor;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.util.BoundingBox;
@@ -118,7 +123,7 @@ public final class Game {
     private UUID logTarget;
     private final Random random = new Random();
     private boolean singleplayer;
-    private boolean spawning;
+    private final Map<UUID, Set<Entity>> hiddenEntities = new HashMap<>();
     // Updated in tick()
     private Instant now;
     private List<Component> scoreLines = new ArrayList<>();
@@ -127,7 +132,6 @@ public final class Game {
     private Instant countdownStop;
     private long countdownSeconds;
     // Play
-    private boolean doDebugGravity = false;
     private List<Vec3i> safeCoinVectors = new ArrayList<>();
     // End
     private Instant endStart;
@@ -303,7 +307,7 @@ public final class Game {
                 players.remove(gp.getUuid());
                 continue;
             }
-            gp.setBallVector(teeVector);
+            gp.setBallLocation(teeVector.toCenterFloorLocation(world));
             gp.setDistance(distance);
             gp.updateWind();
             teleport(player, directAtHole(world.getSpawnLocation()));
@@ -379,6 +383,11 @@ public final class Game {
 
     public void disable() {
         if (world != null) {
+            clearVisibility();
+            for (GamePlayer gp : players.values()) {
+                removeBall(gp);
+                gp.clearPreviewEntities();
+            }
             MapReview.stop(world);
             world.removePluginChunkTickets(plugin);
             for (Player player : world.getPlayers()) {
@@ -478,14 +487,12 @@ public final class Game {
         case PLAY:
             int notObsolete = 0;
             final List<GamePlayer> waitingPlayers = new ArrayList<>();
-            final List<Stroke> strokes = new ArrayList<>();
             // Check on all players and tick them
             totalPlaying = 0;
             totalNotFinished = 0;
             for (GamePlayer gp : players.values()) {
                 final Player player = gp.getPlayer();
                 tickPlay(gp, player);
-                gp.setWaitingFor(null);
                 if (gp.isPlaying()) {
                     totalPlaying += 1;
                     if (!gp.isObsolete()) {
@@ -499,11 +506,9 @@ public final class Game {
                     && player != null && world.equals(player.getWorld()) && now.isAfter(gp.getStrokeCooldown())) {
                     waitingPlayers.add(gp);
                 }
-                if (gp.getStroke() != null) {
-                    strokes.add(gp.getStroke());
-                }
             }
             if (notObsolete == 0) {
+                clearVisibility();
                 setState(State.END);
                 return;
             }
@@ -514,6 +519,7 @@ public final class Game {
                     gp.setState(GamePlayer.State.DNF);
                     gp.setFinishedSince(now);
                     gp.setDisqualified(true);
+                    removeBall(gp);
                     final Player player = gp.getPlayer();
                     if (player != null) {
                         player.showTitle(
@@ -533,31 +539,21 @@ public final class Game {
                     }
                     continue;
                 }
-                boolean tooClose = false;
-                for (Stroke stroke : strokes) {
-                    // Distance must be at least 4
-                    if (stroke.getBallVector().distanceSquared(gp.getBallVector()) < 16.0) {
-                        tooClose = true;
-                        gp.setWaitingFor(stroke.getGamePlayer().getName());
-                        break;
-                    }
-                }
-                if (tooClose) continue;
+                final Vec3i ballVector = Vec3i.of(gp.getBallLocation());
                 final int seconds = singleplayer
                     ? 180
-                    : gp.getBallVector().toVec2i().roundedDistance(teeVector.toVec2i()) > 8
+                    : ballVector.toVec2i().roundedDistance(teeVector.toVec2i()) > 8
                     ? 60
                     : 30;
-                final Stroke stroke = new Stroke(this, gp, gp.getBallVector(), now, now.plus(Duration.ofSeconds(seconds)));
-                strokes.add(stroke);
-                safeCoinVectors.add(gp.getBallVector());
-                stroke.enable();
+                final Stroke stroke = new Stroke(now, now.plusSeconds(seconds));
+                safeCoinVectors.add(ballVector);
+                ensureBall(gp);
                 gp.setStroke(stroke);
                 gp.setState(GamePlayer.State.STROKE);
                 gp.updateWind();
                 final Player player = gp.getPlayer();
                 if (player.getGameMode() == GameMode.SPECTATOR) {
-                    teleport(player, directAtHole(gp.getBallVector().toCenterFloorLocation(world).add(0.0, 1.0, 0.0)));
+                    teleport(player, directAtHole(gp.getBallLocation().clone().add(0.0, 1.0, 0.0)));
                     player.setGameMode(GameMode.ADVENTURE);
                     player.getInventory().clear();
                     player.getInventory().setItem(0, GolfClub.createItemStack(gp.getPower()));
@@ -571,6 +567,7 @@ public final class Game {
                 }
                 updateBallCompass(player, gp);
             }
+            updateVisibility();
             break;
         case END:
             if (world.getPlayers().isEmpty() || now.isAfter(endStop)) {
@@ -586,15 +583,10 @@ public final class Game {
         }
     }
 
-    public static double estimateGravity(final double currentY) {
-        return Math.max(-3.92, (currentY - 0.04) * 0.98);
-    }
-
-    public void applyWeather(Vector ballVelocity, GamePlayer gp) {
-        final Vector windVector = gp.getWindVector().clone().subtract(ballVelocity);
-        ballVelocity.add(gp.getWindVector().clone().multiply(0.0625));
-        if (world.hasStorm() && (gp.getFlightBall() == null || gp.getFlightBall().isInRain())) {
-            ballVelocity.add(new Vector(0.0, -0.15, 0.0));
+    void applyWeather(final Vector velocity, final GamePlayer gp) {
+        velocity.add(gp.getWindVector().clone().multiply(0.0625));
+        if (gp.getBall().isInRain()) {
+            velocity.setY(velocity.getY() - 0.15);
         }
     }
 
@@ -608,19 +600,19 @@ public final class Game {
             // Cancel current stroke if any
             if (gp.getState() == GamePlayer.State.STROKE) {
                 gp.setState(GamePlayer.State.WAIT);
-                gp.getStroke().disable();
                 gp.setStroke(null);
                 gp.clearPreviewEntities();
             }
+            if (gp.getState() == GamePlayer.State.FLIGHT) {
+                gp.setState(GamePlayer.State.WAIT);
+                gp.setWaitingSince(now);
+            }
+            removeBall(gp);
             // Remove from game
             if (gp.isPlaying() && Duration.between(gp.getOfflineSince(), now).toSeconds() > 60L) {
                 log("Removing " + gp.getName() + " because they have been offline too long");
                 gp.setPlaying(false);
                 gp.setState(GamePlayer.State.SPECTATE);
-                if (gp.getFlightBall() != null) {
-                    gp.getFlightBall().remove();
-                    gp.setFlightBall(null);
-                }
             }
             return;
         }
@@ -634,13 +626,13 @@ public final class Game {
         case STROKE:
             if (now.isAfter(gp.getStroke().getEndTime())) {
                 // Timeout
-                gp.getStroke().disable();
                 gp.setStroke(null);
                 gp.setPlaying(false);
                 gp.setObsolete(true);
                 gp.setState(GamePlayer.State.OBSOLETE);
                 gp.clearPreviewEntities();
                 gp.setDisqualified(true);
+                removeBall(gp);
                 player.showTitle(
                     title(
                         text("Timeout", DARK_RED),
@@ -656,77 +648,13 @@ public final class Game {
                 for (Player p : getPresentPlayers()) {
                     p.sendMessage(message);
                 }
-            } else if (!drawStrokePreview(gp, player, gp.getStroke())) {
-                gp.clearPreviewEntities();
+            } else {
+                ensureBall(gp);
+                if (!drawStrokePreview(gp, player, gp.getStroke())) gp.clearPreviewEntities();
             }
             break;
         case FLIGHT:
-            if (gp.getFlightBall().isDead()) {
-                // The ball disappeared
-                gp.clearPreviewEntities();
-                final Location lastLocation = gp.getFlightBall().getLocation();
-                final Vec3i vector = Vec3i.of(lastLocation);
-                if (vector.y <= world.getMinHeight() || isInDeadZone(vector)) {
-                    // Void
-                    player.showTitle(
-                        title(
-                            text("Void", DARK_PURPLE, BOLD),
-                            text("Your ball fell out of the world", RED),
-                            times(
-                                Duration.ZERO,
-                                Duration.ofSeconds(3),
-                                Duration.ofSeconds(1)
-                            )
-                        )
-                    );
-                    player.sendMessage(text("Your ball fell out of the world", RED));
-                    gp.setState(GamePlayer.State.WAIT);
-                    gp.setWaitingSince(now);
-                    gp.setStrokeCooldown(now.plus(Duration.ofSeconds(3)));
-                    gp.setFlightBall(null);
-                    gp.setBallVelocity(null);
-                } else if (!vector.toBlock(world).isEmpty()) {
-                    // Non-replaceable block, such as carpet.
-                    Block block = vector.toBlock(world);
-                    switch (block.getType()) {
-                    case SOUL_SAND:
-                    case SOUL_SOIL:
-                    case FARMLAND:
-                    case DIRT_PATH:
-                    case HONEY_BLOCK:
-                    case SLIME_BLOCK:
-                        block = block.getRelative(0, 1, 0);
-                    default: break;
-                    }
-                    if (onBallLand(gp, gp.getFlightBall(), block)) {
-                        block.setType(Material.DRAGON_EGG, false);
-                    }
-                } else {
-                    final Location newLocation = vector.toCenterFloorLocation(world);
-                    log("Respawning ball for " + gp.getName() + " at " + vector);
-                    gp.setFlightBall(spawnBall(newLocation, new Vector()));
-                    gp.setBallVelocity(gp.getFlightBall().getVelocity());
-                }
-            } else {
-                if (gp.getFlightBall().getTicksLived() > 0) {
-                    final Vector oldVelocity = gp.getBallVelocity();
-                    final Vector newVelocity = gp.getFlightBall().getVelocity();
-                    applyWeather(newVelocity, gp);
-                    gp.getFlightBall().setVelocity(newVelocity);
-                    if (doDebugGravity) {
-                        final double estimateY = estimateGravity(oldVelocity.getY());
-                        final double diffY = Math.abs(estimateY - newVelocity.getY());
-                        if (diffY > 0.01) {
-                            warn(gp.getFlightBall().getTicksLived() + " Estimate wrong: "
-                                 + oldVelocity.getY() + " => " + newVelocity.getY()
-                                 + " diff " + (oldVelocity.getY() - newVelocity.getY())
-                                 + " instead of " + estimateY + " off by " + diffY);
-                        }
-                    }
-                }
-                gp.setBallVelocity(gp.getFlightBall().getVelocity());
-                gp.getFlightBall().getChunk().addPluginChunkTicket(plugin);
-            }
+            tickBall(gp, player);
             break;
         case FINISH: case DNF: {
             final Duration finishTime = Duration.between(gp.getFinishedSince(), now);
@@ -782,39 +710,11 @@ public final class Game {
         final Duration remainingStrokeTime = Duration.between(now, stroke.getEndTime());
         gp.setStrokeProgress((float) remainingStrokeTime.toMillis() / (float) totalStrokeTime.toMillis());
         if (!GolfClub.isClub(player.getInventory().getItemInMainHand())) return false;
-        final RayTraceResult rayTrace = rayTraceBall(player, stroke.getBallVector());
-        if (rayTrace == null) {
-            return false;
-        }
-        final Vector velocity = getBallVelocity(rayTrace.getHitPosition(), stroke.getBallVector(), gp);
-        Location location = stroke.getBallVector().toCenterFloorLocation(world);
+        final RayTraceResult rayTrace = rayTraceBall(player, gp.getBall());
+        if (rayTrace == null) return false;
+        final Vector velocity = getBallVelocity(rayTrace.getHitPosition(), gp);
         gp.prepareNewPreview();
-        for (int i = 0; i < 100 && location.isChunkLoaded(); i += 1) {
-            if (location.getBlockY() < world.getMinHeight() || !location.isChunkLoaded()) break;
-            // Check for collision
-            boolean doesCollide = false;
-            final BoundingBox bb = new  BoundingBox(location.getX() - 0.5, location.getY(), location.getZ() - 0.5,
-                                                    location.getX() + 0.5, location.getY() + 1.0, location.getZ() + 0.5);
-            for (Block block : Collision.getCollidingBlocks(world, bb)) {
-                if (!Vec3i.of(block).equals(stroke.getBallVector())) {
-                    doesCollide = true;
-                    break;
-                }
-            }
-            // Draw preview
-            final Location previewLocation = location.clone().add(0.0, 0.5, 0.0);
-            gp.pushPreviewEntity(previewLocation, player, doesCollide);
-            if (velocity.length() >= 1.0) {
-                gp.pushPreviewEntity(previewLocation.add(velocity.clone().multiply(0.5)), player, false);
-            }
-            // Exit or update
-            if (doesCollide) break;
-            location = location.add(velocity);
-            velocity.setX(velocity.getX() * 0.98);
-            velocity.setY(estimateGravity(velocity.getY()));
-            velocity.setZ(velocity.getZ() * 0.98);
-            applyWeather(velocity, gp);
-        }
+        BallPreview.draw(this, gp, player, velocity);
         gp.trimPreviewEntities();
         return true;
     }
@@ -852,9 +752,6 @@ public final class Game {
         final Action action = event.getAction();
         final boolean rightClick = action == Action.RIGHT_CLICK_BLOCK || action == Action.RIGHT_CLICK_AIR;
         if (!rightClick && action != Action.LEFT_CLICK_BLOCK && action != Action.LEFT_CLICK_AIR) return;
-        if (action == Action.RIGHT_CLICK_BLOCK && event.hasBlock() && event.getClickedBlock().getType() == Material.DRAGON_EGG) {
-            event.setCancelled(true);
-        }
         final Player player = event.getPlayer();
         if (rightClick && event.hasItem() && event.getItem().getType() == Material.COMPASS) {
             event.setCancelled(true);
@@ -871,31 +768,31 @@ public final class Game {
             if (onClubRightClick(player)) event.setCancelled(true);
             return;
         }
-        if (!GolfClub.isClub(player.getInventory().getItemInMainHand())) return;
+        if (hitBall(player, null)) event.setCancelled(true);
+    }
+
+    public boolean hitBall(final Player player, final Entity target) {
+        if (!GolfClub.isClub(player.getInventory().getItemInMainHand())) return false;
         final GamePlayer gp = getGamePlayer(player);
-        if (gp == null || !gp.isPlaying() || gp.getState() != GamePlayer.State.STROKE) {
-            return;
-        }
+        if (gp == null || gp.getState() != GamePlayer.State.STROKE || gp.getBall() == null) return false;
+        if (target != null && !target.equals(gp.getBall())) return false;
         // Paper can report a right-click arm swing as a left click in Adventure mode.
-        if (Bukkit.getCurrentTick() - gp.getClubRightClickTick() <= 1) return;
-        final Vec3i ballVector = gp.getStroke().getBallVector();
-        final RayTraceResult rayTrace = rayTraceBall(player, ballVector);
-        if (rayTrace == null) {
-            return;
-        }
-        event.setCancelled(true);
-        // Stroke!
+        if (Bukkit.getCurrentTick() - gp.getClubRightClickTick() <= 1) return false;
+        final SulfurCube ball = gp.getBall();
+        final RayTraceResult rayTrace = rayTraceBall(player, ball);
+        if (rayTrace == null) return false;
+        final Vector velocity = getBallVelocity(rayTrace.getHitPosition(), gp);
         gp.clearPreviewEntities();
-        gp.getStroke().disable();
         gp.setStroke(null);
         gp.setState(GamePlayer.State.FLIGHT);
         gp.setStrokeCount(gp.getStrokeCount() + 1);
-        final Vector velocity = getBallVelocity(rayTrace.getHitPosition(), ballVector, gp);
-        final Location ballLocation = ballVector.toCenterFloorLocation(world);
-        gp.setFlightBall(spawnBall(ballLocation, velocity));
-        gp.setBallVelocity(velocity);
-        world.playSound(ballLocation, Sound.BLOCK_NOTE_BLOCK_IRON_XYLOPHONE, SoundCategory.MASTER, 1f, 0.5f);
-        world.spawnParticle(Particle.BLOCK, ballLocation.clone().add(0, 0.5, 0), 32, 0.4, 0.125, 0.4, 0.0, Material.DRAGON_EGG.createBlockData());
+        gp.setLastFlightLocation(ball.getLocation());
+        gp.setFlightStart(now);
+        gp.setSettledTicks(0);
+        ball.setGravity(true);
+        ball.setVelocity(velocity);
+        world.playSound(ball.getLocation(), Sound.BLOCK_NOTE_BLOCK_IRON_XYLOPHONE, SoundCategory.MASTER, 1f, 0.5f);
+        return true;
     }
 
     public boolean onClubRightClick(final Player player) {
@@ -915,264 +812,78 @@ public final class Game {
         return true;
     }
 
-    /**
-     * Called right as a dragon egg lands.  We try to find out who it
-     * belongs to and update their state.
-     *
-     * @param falling the falling dragon egg entity
-     * @param block where it is landing
-     * @return true if the egg should stay, false if it should be
-     *   removed.
-     */
-    public boolean onBallLand(FallingBlock falling, Block block) {
-        for (GamePlayer gp : players.values()) {
-            if (gp.getState() == GamePlayer.State.FLIGHT && falling.equals(gp.getFlightBall())) {
-                return onBallLand(gp, falling, block);
-            }
-        }
-        return false;
-    }
-
-    /**
-     * Called right as the ball lands on a certain block, before said
-     * block is changed into a dragon egg.
-     *
-     * Either by onEntityChangeBlock() in GameListener, or by
-     * tickPlay() here.
-     *
-     * @param gp the GamePlayer, who must be in the FLIGHT state
-     * @param falling the falling dragon egg entity
-     * @param block the Block where it is landing
-     * @return true if the egg should stay, false if it should be
-     *   removed.
-     *
-     * As a side effect, the GamePlayer state may be updated.
-     */
-    public boolean onBallLand(GamePlayer gp, FallingBlock falling, Block block) {
-        gp.clearPreviewEntities();
-        final Vec3i blockVector = Vec3i.of(block);
-        if (holeArea.contains(blockVector)) {
-            // Hole In (or Out), Finish
-            gp.setFinished(true);
-            gp.setPreviousBallVector(null);
-            gp.setBallVector(blockVector);
-            gp.setBounceVector(null);
-            gp.setState(GamePlayer.State.FINISH);
-            gp.setFinishedSince(now);
-            falling.remove();
-            gp.setFlightBall(null);
-            buildScoreLines();
-            final int strokes = gp.getStrokeCount();
-            log("" + gp.getName()
-                + " finished with " + strokes + "/" + par + " strokes: "
-                + gp.getPerformanceString());
-            plugin.getDatabase().scheduleAsyncTask(() -> {
-                    final SQLMapPlayerBest best = plugin.getDatabase().find(SQLMapPlayerBest.class)
-                        .eq("mapPath", buildWorld.getPath())
-                        .eq("player", gp.getUuid())
-                        .findUnique();
-                    if (best == null) {
-                        plugin.getDatabase().insert(new SQLMapPlayerBest(buildWorld.getPath(), gp.getUuid(), strokes, new Date()));
-                    } else if (best.getStrokes() > strokes) {
-                        best.setStrokes(strokes);
-                        best.setTime(new Date());
-                        plugin.getDatabase().update(best);
-                    } else {
-                        return;
-                    }
-                    if (plugin.isEnabled()) {
-                        Bukkit.getScheduler().runTask(plugin, () -> announcePersonalBest(gp, strokes, best == null));
-                    }
-                });
-            final Component term = GolfScoringTerm.getComponent(strokes, par);
-            final Component message = textOfChildren(
-                text(gp.getName(), WHITE),
-                text(" completed ", GRAY),
-                text(buildWorld.getName(), WHITE),
-                text(" in ", GRAY),
-                text(strokes, WHITE),
-                text(" strokes on a ", GRAY),
-                text("par-" + par, WHITE),
-                text(": "),
-                term
-            );
-            for (Player p : getPresentPlayers()) {
-                p.sendMessage(empty());
-                p.sendMessage(message);
-                p.sendMessage(empty());
-            }
-            final Player player = gp.getPlayer();
-            if (player != null) {
-                player.showTitle(
-                    title(
-                        term,
-                        textOfChildren(
-                            text("Hole: ", GRAY),
-                            text(strokes, WHITE),
-                            text(" (Par ", GRAY),
-                            text(par, WHITE),
-                            text(") | ", GRAY),
-                            text(gp.getPerformanceString(), WHITE)
-                        ),
-                        times(
-                            Duration.ofSeconds(1),
-                            Duration.ofSeconds(3),
-                            Duration.ofSeconds(1)
-                        )
-                    )
-                );
-                player.playSound(player, Sound.UI_TOAST_CHALLENGE_COMPLETE, SoundCategory.MASTER, 1f, 2f);
-                player.sendMessage(textOfChildren(Mytems.MASTER_FINDER, text(" Use your Ball Compass to spectate", GREEN, BOLD)));
-            }
-            for (int i = 0; i < 3; i += 1) {
-                spawning = true;
-                Fireworks.spawnFirework(holeLocation);
-                spawning = false;
-            }
-            return false;
-        }
-        final GroundType ground = isInDeadZone(blockVector)
-            ? GroundType.DEAD_ZONE
-            : GroundType.at(block);
-        final Vector bounceVelocity = gp.getBallVelocity().clone();
-        bounceVelocity.setY(bounceVelocity.getY() * -1 * ground.getBounciness());
-        if (ground.isReset()) {
-            // Return to sender
-            log("" + gp.getName() + " reset at " + blockVector);
-            gp.setFlightBall(null);
-            gp.setState(GamePlayer.State.WAIT);
-            gp.setWaitingSince(now);
-            gp.setStrokeCooldown(now.plus(Duration.ofSeconds(3)));
-            boolean rescued = false;
-            if (gp.getBounceVector() != null) {
-                rescued = true;
-                gp.setPreviousBallVector(gp.getBallVector());
-                gp.setBallVector(gp.getBounceVector());
-                gp.setBounceVector(null);
-                gp.setGroundType(GroundType.at(gp.getBallVector().toBlock(world)));
-                gp.setDistance(gp.getBallVector().toVec2i().roundedDistance(holeArea.getCenter().toVec2i()));
-            }
-            final Player player = gp.getPlayer();
-            if (player != null) {
-                updateBallCompass(player, gp);
-                if (rescued) {
-                    gp.setStrokeCount(gp.getStrokeCount() + 1);
-                    player.showTitle(
-                        title(ground.getDisplayComponent(),
-                              text("Bounce Rescue", ground.getColor()),
-                              times(Duration.ZERO,
-                                    Duration.ofSeconds(2),
-                                    Duration.ofSeconds(2)
-                              )
-                        )
-                    );
-                    player.sendMessage(
-                        textOfChildren(
-                            text("Your ball landed in the ", WHITE),
-                            ground.getDisplayComponent(),
-                            text(" and was placed in the ", WHITE),
-                            gp.getGroundType().getDisplayComponent(),
-                            text(" where it last bounced off the ground.", WHITE),
-                            text(" (+1 Stroke Penalty)", DARK_RED)
-                        )
-                    );
+    private void finishHole(final GamePlayer gp, final Location location) {
+        gp.setFinished(true);
+        gp.setPreviousBallLocation(null);
+        gp.setBallLocation(location);
+        gp.setState(GamePlayer.State.FINISH);
+        gp.setFinishedSince(now);
+        removeBall(gp);
+        buildScoreLines();
+        final int strokes = gp.getStrokeCount();
+        log("" + gp.getName()
+            + " finished with " + strokes + "/" + par + " strokes: "
+            + gp.getPerformanceString());
+        plugin.getDatabase().scheduleAsyncTask(() -> {
+                final SQLMapPlayerBest best = plugin.getDatabase().find(SQLMapPlayerBest.class)
+                    .eq("mapPath", buildWorld.getPath())
+                    .eq("player", gp.getUuid())
+                    .findUnique();
+                if (best == null) {
+                    plugin.getDatabase().insert(new SQLMapPlayerBest(buildWorld.getPath(), gp.getUuid(), strokes, new Date()));
+                } else if (best.getStrokes() > strokes) {
+                    best.setStrokes(strokes);
+                    best.setTime(new Date());
+                    plugin.getDatabase().update(best);
                 } else {
-                    player.showTitle(
-                        title(
-                            ground.getDisplayComponent(),
-                            text("Try Again", ground.getColor()),
-                            times(
-                                Duration.ZERO,
-                                Duration.ofSeconds(2),
-                                Duration.ofSeconds(2)
-                            )
-                        )
-                    );
-                    player.sendMessage(
-                        textOfChildren(
-                            text("Your ball landed in the ", ground.getColor()),
-                            ground.getDisplayComponent()
-                        )
-                    );
+                    return;
                 }
-                switch (ground) {
-                case WATER:
-                    player.playSound(player, Sound.AMBIENT_UNDERWATER_ENTER, SoundCategory.MASTER, 1f, 1f);
-                    player.playSound(player, Sound.ENTITY_GENERIC_SPLASH, SoundCategory.MASTER, 1f, 1f);
-                    break;
-                case LAVA:
-                    player.playSound(player, Sound.BLOCK_LAVA_POP, SoundCategory.MASTER, 1f, 1f);
-                    player.playSound(player, Sound.ITEM_BUCKET_FILL_LAVA, SoundCategory.MASTER, 1f, 1f);
-                    player.playSound(player, Sound.BLOCK_LAVA_EXTINGUISH, SoundCategory.MASTER, 1f, 1f);
-                    break;
-                default: break;
+                if (plugin.isEnabled()) {
+                    Bukkit.getScheduler().runTask(plugin, () -> announcePersonalBest(gp, strokes, best == null));
                 }
-            }
-            return false;
-        } else if (blockVector.equals(gp.getBounceVector()) || bounceVelocity.getY() < 0.01 || bounceVelocity.length() < 0.05) {
-            // Land for real
-            log("" + gp.getName() + " land at " + blockVector);
-            final int distance = blockVector.toVec2i().roundedDistance(gp.getBallVector().toVec2i());
-            if (!blockVector.equals(gp.getBallVector())) {
-                gp.setPreviousBallVector(gp.getBallVector());
-                gp.setBallVector(blockVector);
-            }
-            gp.setBounceVector(null);
-            gp.setDistance(gp.getBallVector().toVec2i().roundedDistance(holeArea.getCenter().toVec2i()));
-            gp.setFlightBall(null);
-            gp.setState(GamePlayer.State.WAIT);
-            gp.setWaitingSince(now);
-            gp.setGroundType(ground);
-            final Player player = gp.getPlayer();
-            if (player != null) {
-                updateBallCompass(player, gp);
-                player.sendMessage(
+            });
+        final Component term = GolfScoringTerm.getComponent(strokes, par);
+        final Component message = textOfChildren(
+            text(gp.getName(), WHITE),
+            text(" completed ", GRAY),
+            text(buildWorld.getName(), WHITE),
+            text(" in ", GRAY),
+            text(strokes, WHITE),
+            text(" strokes on a ", GRAY),
+            text("par-" + par, WHITE),
+            text(": "),
+            term
+        );
+        for (Player p : getPresentPlayers()) {
+            p.sendMessage(empty());
+            p.sendMessage(message);
+            p.sendMessage(empty());
+        }
+        final Player player = gp.getPlayer();
+        if (player != null) {
+            player.showTitle(
+                title(
+                    term,
                     textOfChildren(
-                        text("Your ball landed in the ", WHITE),
-                        ground.getDisplayComponent(),
-                        text(" " + distance + " meter" + (distance == 1 ? "" : "s") + " away", WHITE)
+                        text("Hole: ", GRAY),
+                        text(strokes, WHITE),
+                        text(" (Par ", GRAY),
+                        text(par, WHITE),
+                        text(") | ", GRAY),
+                        text(gp.getPerformanceString(), WHITE)
+                    ),
+                    times(
+                        Duration.ofSeconds(1),
+                        Duration.ofSeconds(3),
+                        Duration.ofSeconds(1)
                     )
-                );
-                player.showTitle(
-                    title(
-                        ground.getDisplayComponent(),
-                        textOfChildren(
-                            text("distance ", GRAY),
-                            text(distance, ground.getColor()),
-                            text(" meter" + (distance == 1 ? "" : "s"), GRAY)
-                        ),
-                        times(
-                            Duration.ZERO,
-                            Duration.ofSeconds(1),
-                            Duration.ofSeconds(2)
-                        )
-                    )
-                );
-                player.playSound(player, Sound.BLOCK_STONE_HIT, SoundCategory.MASTER, 1f, 0.5f);
-                player.playSound(player, Sound.BLOCK_SAND_HIT, SoundCategory.MASTER, 1f, 1.5f);
-            }
-            final Material mat = !block.isEmpty()
-                ? block.getType()
-                : block.getRelative(0, -1, 0).getType();
-            world.spawnParticle(Particle.BLOCK, block.getLocation().add(0.5, 0.5, 0.5), 32, 0.4, 0.125, 0.4, 0.0, mat.createBlockData());
-            return true;
-        } else {
-            // Bounce
-            log("" + gp.getName() + " bounce at " + blockVector + " by=" + bounceVelocity.getY());
-            gp.setBounceVector(blockVector);
-            final FallingBlock newBall = spawnBall(falling.getLocation(), bounceVelocity);
-            gp.setFlightBall(newBall);
-            gp.setBallVelocity(bounceVelocity);
-            final Player player = gp.getPlayer();
-            if (player != null) {
-                player.playSound(player, Sound.BLOCK_STONE_HIT, SoundCategory.MASTER, 1f, 1f);
-                player.playSound(player, Sound.BLOCK_SAND_HIT, SoundCategory.MASTER, 1f, 1f);
-                final Material mat = !block.isEmpty()
-                    ? block.getType()
-                    : block.getRelative(0, -1, 0).getType();
-                world.spawnParticle(Particle.BLOCK, block.getLocation().add(0.5, 0.5, 0.5), 16, 0.4, 0.125, 0.4, 0.0, mat.createBlockData());
-            }
-            return false;
+                )
+            );
+            player.playSound(player, Sound.UI_TOAST_CHALLENGE_COMPLETE, SoundCategory.MASTER, 1f, 2f);
+            player.sendMessage(textOfChildren(Mytems.MASTER_FINDER, text(" Use your Ball Compass to spectate", GREEN, BOLD)));
+        }
+        for (int i = 0; i < 3; i += 1) {
+            Fireworks.spawnFirework(holeLocation);
         }
     }
 
@@ -1206,21 +917,148 @@ public final class Game {
         );
     }
 
-    private Vector getBallVelocity(final Vector hitPoint, final Vec3i ballVector, final GamePlayer gp) {
-        final Vector ballCenter = ballVector.toVector().add(new Vector(0.5, 1.125, 0.5));
-        final double strength = gp.getPower().getStrength() * gp.getGroundType().getStrengthFactor();
-        return ballCenter.subtract(hitPoint).normalize().multiply(strength);
+    private Vector getBallVelocity(final Vector hitPoint, final GamePlayer gp) {
+        final Vector direction = gp.getBall().getBoundingBox().getCenter().subtract(hitPoint);
+        direction.setY(Math.max(0.0, direction.getY()));
+        return direction.lengthSquared() < 1.0e-8
+            ? new Vector() : direction.normalize().multiply(gp.getPower().getStrength());
     }
 
-    public FallingBlock spawnBall(Location location, Vector velocity) {
-        spawning = true;
-        FallingBlock ball = world.spawn(location, FallingBlock.class, e -> {
-                e.setBlockData(Material.DRAGON_EGG.createBlockData());
-                e.setVelocity(velocity);
-                Entities.setTransient(e);
+    private void ensureBall(final GamePlayer gp) {
+        if (gp.getBall() != null && gp.getBall().isValid()) return;
+        gp.setBall(world.spawn(gp.getBallLocation(), SulfurCube.class, ball -> {
+                ball.setAdult();
+                ball.getAttribute(Attribute.SCALE).setBaseValue(0.5);
+                ball.setCollidable(false);
+                ball.setInvulnerable(true);
+                ball.setSilent(true);
+                ball.setGravity(false);
+                ball.setEquipped(new ItemStack(gp.getBallMaterial()));
+                Entities.setTransient(ball);
+            }));
+    }
+
+    private void removeBall(final GamePlayer gp) {
+        if (gp.getBall() == null) return;
+        gp.getBall().remove();
+        gp.setBall(null);
+    }
+
+    public boolean isGolfBall(final Entity entity) {
+        if (!(entity instanceof SulfurCube)) return false;
+        for (GamePlayer gp : players.values()) {
+            if (entity.equals(gp.getBall())) return true;
+        }
+        return false;
+    }
+
+    private void tickBall(final GamePlayer gp, final Player player) {
+        final SulfurCube ball = gp.getBall();
+        if (ball == null || !ball.isValid()) {
+            resetBall(gp, player, "Ball lost");
+            return;
+        }
+        final Location location = ball.getLocation();
+        final Location previous = gp.getLastFlightLocation();
+        final Vector movement = location.toVector().subtract(previous.toVector());
+        if (BallPreview.crosses(holeArea, previous.toVector(), movement)) {
+            finishHole(gp, location);
+            return;
+        }
+        if (location.getY() <= world.getMinHeight() || ball.isInWater() || ball.isInLava() || isInDeadZone(Vec3i.of(location))) {
+            resetBall(gp, player, "Ball landed in a hazard");
+            return;
+        }
+        if (now.isAfter(gp.getFlightStart().plusSeconds(25))) {
+            resetBall(gp, player, "Ball did not settle");
+            return;
+        }
+        ball.getChunk().addPluginChunkTicket(plugin);
+        gp.setLastFlightLocation(location);
+        final Block support = BallPreview.findSupport(world, ball.getBoundingBox());
+        if (support != null && movement.lengthSquared() < 0.0004 && ball.getVelocity().lengthSquared() < 0.01) {
+            gp.setSettledTicks(gp.getSettledTicks() + 1);
+            if (gp.getSettledTicks() < 5) return;
+            final Material material = support.getType();
+            final ItemType itemType = material.asItemType();
+            gp.setPreviousBallMaterial(gp.getBallMaterial());
+            if (material != Material.TNT && material != Material.MAGMA_BLOCK && itemType != null
+                && RegistryAccess.registryAccess().getRegistry(RegistryKey.ITEM).getTag(ItemTypeTagKeys.SULFUR_CUBE_SWALLOWABLE)
+                .contains(TypedKey.create(RegistryKey.ITEM, itemType.key()))) {
+                gp.setBallMaterial(material);
+                ball.setEquipped(new ItemStack(material));
+            }
+            gp.setPreviousBallLocation(gp.getBallLocation());
+            gp.setBallLocation(location);
+            ball.setGravity(false);
+            ball.setVelocity(new Vector());
+            gp.setDistance(Vec3i.of(location).toVec2i().roundedDistance(holeArea.getCenter().toVec2i()));
+            gp.setState(GamePlayer.State.WAIT);
+            gp.setWaitingSince(now);
+            updateBallCompass(player, gp);
+        } else {
+            gp.setSettledTicks(0);
+            if (support == null) {
+                final Vector velocity = ball.getVelocity();
+                applyWeather(velocity, gp);
+                ball.setVelocity(velocity);
+            }
+        }
+    }
+
+    private void resetBall(final GamePlayer gp, final Player player, final String message) {
+        removeBall(gp);
+        gp.setState(GamePlayer.State.WAIT);
+        gp.setWaitingSince(now);
+        gp.setStrokeCooldown(now.plusSeconds(3));
+        player.sendMessage(text(message + ". Returning to your last lie.", RED));
+    }
+
+    private void updateVisibility() {
+        final List<Player> present = getPresentPlayers();
+        final Set<UUID> aiming = new HashSet<>();
+        for (Player viewer : present) {
+            final GamePlayer gp = getGamePlayer(viewer);
+            if (gp == null || gp.getState() != GamePlayer.State.STROKE) continue;
+            final UUID id = viewer.getUniqueId();
+            aiming.add(id);
+            final Set<Entity> hidden = hiddenEntities.computeIfAbsent(id, key -> new HashSet<>());
+            final Set<Entity> nearby = new HashSet<>();
+            final Location location = viewer.getLocation();
+            for (Player other : present) {
+                if (!viewer.equals(other) && location.distanceSquared(other.getLocation()) < 144.0) nearby.add(other);
+            }
+            for (GamePlayer other : players.values()) {
+                final SulfurCube ball = other.getBall();
+                if (other != gp && ball != null && ball.isValid() && location.distanceSquared(ball.getLocation()) < 144.0) nearby.add(ball);
+            }
+            hidden.removeIf(entity -> {
+                    if (nearby.contains(entity)) return false;
+                    viewer.showEntity(plugin, entity);
+                    return true;
+                });
+            for (Entity entity : nearby) {
+                if (hidden.add(entity)) viewer.hideEntity(plugin, entity);
+            }
+        }
+        hiddenEntities.keySet().removeIf(id -> {
+                if (aiming.contains(id)) return false;
+                revealEntities(id, hiddenEntities.get(id));
+                return true;
             });
-        spawning = false;
-        return ball;
+    }
+
+    private void clearVisibility() {
+        hiddenEntities.forEach(this::revealEntities);
+        hiddenEntities.clear();
+    }
+
+    private void revealEntities(final UUID id, final Set<Entity> entities) {
+        final Player viewer = Bukkit.getPlayer(id);
+        if (viewer == null) return;
+        for (Entity entity : entities) {
+            viewer.showEntity(plugin, entity);
+        }
     }
 
     public void onPlayerHud(PlayerHudEvent event) {
@@ -1260,11 +1098,7 @@ public final class Game {
             }
             switch (gp.getState()) {
             case WAIT:
-                if (gp.getWaitingFor() != null) {
-                    event.bossbar(PlayerHudPriority.HIGH, text("Waiting for " + gp.getWaitingFor(), GRAY), BossBar.Color.WHITE, BossBar.Overlay.PROGRESS, 0f);
-                } else {
-                    event.bossbar(PlayerHudPriority.HIGH, text("Please wait for others", GRAY), BossBar.Color.WHITE, BossBar.Overlay.PROGRESS, 0f);
-                }
+                event.bossbar(PlayerHudPriority.HIGH, text("Get Ready", GRAY), BossBar.Color.WHITE, BossBar.Overlay.PROGRESS, 0f);
                 break;
             case STROKE:
                 sidebar.add(textOfChildren(Mytems.MOUSE_LEFT, text(" Hit Ball", WHITE)));
@@ -1285,7 +1119,7 @@ public final class Game {
         if (gp != null && gp.isPlaying() && !gp.isFinished()) {
             final Unicode arrow = Yaw.yawToArrow(Location.normalizeYaw(gp.getWindLocation().getYaw() - event.getPlayer().getYaw()));
             sidebar.add(textOfChildren(text(tiny("wind "), GRAY), gp.getWindComponent(), text(" " + arrow.getString(), WHITE)));
-            sidebar.add(textOfChildren(text(tiny("ground "), GRAY), gp.getGroundType().getDisplayComponent()));
+            sidebar.add(textOfChildren(text(tiny("ball "), GRAY), Component.translatable(gp.getBallMaterial().translationKey())));
         }
         if (state == State.END) {
             sidebar.add(textOfChildren(text(tiny("game over "), GRAY), text(endSeconds, WHITE)));
@@ -1302,10 +1136,10 @@ public final class Game {
         final GamePlayer gp = getGamePlayer(event.getPlayer());
         if (gp != null && gp.isPlaying()) {
             final Location ballLocation;
-            if (gp.getState() == GamePlayer.State.FLIGHT && gp.getFlightBall() != null) {
-                ballLocation = gp.getFlightBall().getLocation();
+            if (gp.getState() == GamePlayer.State.FLIGHT && gp.getBall() != null) {
+                ballLocation = gp.getBall().getLocation();
             } else {
-                ballLocation = gp.getBallVector().toCenterFloorLocation(world);
+                ballLocation = gp.getBallLocation().clone();
             }
             event.addCursor(MapCursor.Type.PLAYER_OFF_LIMITS, ballLocation, text("ball"));
         }
@@ -1316,7 +1150,7 @@ public final class Game {
         if (gp == null || !gp.isPlaying() || gp.isFinished() || gp.isDisqualified() || gp.isObsolete()) {
             player.setGameMode(GameMode.SPECTATOR);
         } else {
-            teleport(player, directAtHole(gp.getBallVector().toCenterFloorLocation(world).add(0.0, 1.0, 0.0)));
+            teleport(player, directAtHole(gp.getBallLocation().clone().add(0.0, 1.0, 0.0)));
         }
         player.playSound(player, Sound.ENTITY_ENDERMAN_TELEPORT, SoundCategory.MASTER, 1f, 1f);
     }
@@ -1329,16 +1163,18 @@ public final class Game {
             player.playSound(player, Sound.UI_BUTTON_CLICK, SoundCategory.MASTER, 1f, 0.5f);
             return;
         }
-        if (gp.getPreviousBallVector() == null) {
+        if (gp.getPreviousBallLocation() == null) {
             player.sendMessage(text("You cannot go back", DARK_RED));
             player.playSound(player, Sound.UI_BUTTON_CLICK, SoundCategory.MASTER, 1f, 0.5f);
             return;
         }
-        gp.getStroke().disable();
         gp.setStroke(null);
         gp.clearPreviewEntities();
-        gp.setBallVector(gp.getPreviousBallVector());
-        gp.setPreviousBallVector(null);
+        removeBall(gp);
+        gp.setBallLocation(gp.getPreviousBallLocation());
+        gp.setBallMaterial(gp.getPreviousBallMaterial());
+        gp.setDistance(Vec3i.of(gp.getBallLocation()).toVec2i().roundedDistance(holeArea.getCenter().toVec2i()));
+        gp.setPreviousBallLocation(null);
         gp.setState(GamePlayer.State.WAIT);
         gp.setWaitingSince(now);
         player.playSound(player, Sound.ITEM_LEAD_BREAK, SoundCategory.MASTER, 1f, 0.75f);
@@ -1363,7 +1199,7 @@ public final class Game {
     public void updateBallCompass(Player player, GamePlayer gp) {
         for (ItemStack item : player.getInventory()) {
             if (item == null || item.getType() != Material.COMPASS) continue;
-            item.setData(DataComponentTypes.LODESTONE_TRACKER, lodestoneTracker().tracked(false).location(gp.getBallVector().toCenterLocation(world)));
+            item.setData(DataComponentTypes.LODESTONE_TRACKER, lodestoneTracker().tracked(false).location(gp.getBallLocation()));
         }
     }
 
@@ -1498,13 +1334,9 @@ public final class Game {
             case PLAY:
                 gp.setPlaying(false);
                 if (gp.getState() == GamePlayer.State.STROKE) {
-                    gp.getStroke().disable();
                     gp.setStroke(null);
                 }
-                if (gp.getFlightBall() != null) {
-                    gp.getFlightBall().remove();
-                    gp.setFlightBall(null);
-                }
+                removeBall(gp);
                 gp.clearPreviewEntities();
                 gp.setState(GamePlayer.State.SPECTATE);
                 break;
@@ -1528,8 +1360,8 @@ public final class Game {
             block = block.getRelative(0, -1, 0);
         }
         if (block.isEmpty() || block.isLiquid()) return false;
-        if (block.getType() == Material.DRAGON_EGG || block.getType() == Material.BARRIER) return false;
-        if (GroundType.at(block).isReset()) return false;
+        if (block.getType() == Material.BARRIER) return false;
+        if (isInDeadZone(Vec3i.of(block).add(0, 1, 0)) || block.getBlockData() instanceof Waterlogged waterlogged && waterlogged.isWaterlogged()) return false;
         if (block.getRelative(0, 1, 0).isLiquid()) return false;
         final Vec3i result = Vec3i.of(block).add(0, 1, 0);
         if (!gamePlayer.spawnCoin(result, player)) return false;
@@ -1537,28 +1369,11 @@ public final class Game {
         return true;
     }
 
-    /**
-     * Ray trace the player's viewing vector against the ball.  This
-     * will go through any block except for the ball and only return a
-     * result if the ball is actually hit by the trace.
-     *
-     * @param player the player
-     * @param ballVector the vector of the player's ball
-     * @return the RayTraceResult if the ball was hit, null otherwise.
-     */
-    public RayTraceResult rayTraceBall(Player player, Vec3i ballVector) {
+    private RayTraceResult rayTraceBall(final Player player, final SulfurCube ball) {
         final Location eye = player.getEyeLocation();
-        RayTraceResult result = player.getWorld().rayTraceBlocks(
-            eye,
-            eye.getDirection(),
-            10.0, // maxDistance
-            FluidCollisionMode.NEVER,
-            true, // ignorePassableBlocks
-            ballVector::isSimilar // filter
-        );
-        return result != null && result.getHitBlock() != null
-            ? result
-            : null;
+        final BoundingBox box = ball.getBoundingBox();
+        if (box.contains(eye.toVector())) return null;
+        return box.rayTrace(eye.toVector(), eye.getDirection(), 10.0);
     }
 
     public boolean isInDeadZone(Vec3i vec) {
