@@ -34,6 +34,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.logging.Level;
 import lombok.Data;
 import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.text.Component;
@@ -174,9 +175,18 @@ public final class Game {
     }
 
     public void setWorldAndEnable(World theWorld) {
+        if (!plugin.isEnabled()) {
+            Files.deleteWorld(theWorld);
+            return;
+        }
         world = theWorld;
-        prepareWorld();
-        EndergolfPlugin.endergolfPlugin().getGames().addAndEnable(this);
+        try {
+            prepareWorld();
+            plugin.getGames().addAndEnable(this);
+        } catch (RuntimeException exception) {
+            plugin.getLogger().log(Level.SEVERE, "Starting game " + getWorldName(), exception);
+            disable();
+        }
     }
 
     private void prepareWorld() {
@@ -260,6 +270,10 @@ public final class Game {
             ifLogPlayer(p -> p.sendMessage(text("[log] " + ise.getMessage(), DARK_RED)));
             throw new IllegalStateException(getWorldName(), ise);
         }
+        players.values().removeIf(gp -> gp.getPlayer() == null);
+        if (players.isEmpty()) {
+            throw new IllegalStateException("[" + getWorldName() + "] No players");
+        }
         final Vec3i holeCenter = holeArea.getCenter();
         holeLocation = holeCenter.toCenterFloorLocation(world);
         // Force load all chunks
@@ -272,12 +286,14 @@ public final class Game {
         log("Force loading " + forceLoadedChunks.size() + " chunks");
         for (Vec2i c : forceLoadedChunks) {
             world.getChunkAtAsync(c.x, c.z, (Consumer<Chunk>) chunk -> {
+                    if (world == null) return;
                     chunk.addPluginChunkTicket(plugin);
                     scanChunk(chunk);
                 });
         }
         final Vec2i holeChunk = holeCenter.blockToChunk();
         world.getChunkAtAsync(holeChunk.x, holeChunk.z, (Consumer<Chunk>) chunk -> {
+                if (world == null) return;
                 holeLocation.setYaw(180f); // MagicMap Icon
                 spawning = true;
                 world.spawn(holeLocation, ArmorStand.class, e -> {
@@ -299,6 +315,7 @@ public final class Game {
             final Player player = gp.getPlayer();
             if (player == null) {
                 players.remove(gp.getUuid());
+                continue;
             }
             gp.setBallVector(teeVector);
             gp.setDistance(distance);
@@ -316,7 +333,7 @@ public final class Game {
         plugin.getDatabase().find(SQLMapPlayerBest.class)
             .eq("mapPath", buildWorld.getPath())
             .findListAsync(list -> {
-                    if (list.isEmpty()) return;
+                    if (world == null || list.isEmpty()) return;
                     list.sort(Comparator.comparing(SQLMapPlayerBest::getStrokes));
                     globalBest = list.get(0).getStrokes();
                     final Component announcement = textOfChildren(
