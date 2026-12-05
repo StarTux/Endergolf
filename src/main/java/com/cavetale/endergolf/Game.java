@@ -108,6 +108,7 @@ public final class Game {
     private static final double BALL_SCALE = 1.0;
     private static final double PUTTING_SCALE = 0.5;
     private static final double PUTTING_DISTANCE_SQUARED = 64.0;
+    private static final boolean BALL_CAMERA_ENABLED = true;
 
     private final EndergolfPlugin plugin;
     private final BuildWorld buildWorld;
@@ -395,6 +396,8 @@ public final class Game {
         if (world != null) {
             clearVisibility();
             for (GamePlayer gp : players.values()) {
+                final Player player = gp.getPlayer();
+                if (player != null) leaveBallCamera(player, false);
                 removeBall(gp);
                 gp.clearPreviewEntities();
             }
@@ -597,6 +600,7 @@ public final class Game {
 
     private void tickPlay(final GamePlayer gp, final Player player) {
         if (player == null || !world.equals(player.getWorld())) {
+            if (player != null) leaveBallCamera(player, false);
             // Player is offline
             // Record offline time
             if (gp.getOfflineSince() == null) {
@@ -675,7 +679,7 @@ public final class Game {
         case OBSOLETE: break;
         default: break;
         }
-        if (gp.isPlaying() && !gp.isDisqualified() && plugin.getSaveTag().isEvent()) {
+        if (gp.isPlaying() && !gp.isDisqualified() && gp.getBallCamera() == null && plugin.getSaveTag().isEvent()) {
             // All the coin logic goes here
             if (gp.getCoinCooldown() == null) {
                 gp.setCoinCooldown(now.plus(Duration.ofSeconds(5)));
@@ -806,8 +810,78 @@ public final class Game {
         gp.setSettledTicks(0);
         ball.setGravity(true);
         ball.setVelocity(velocity);
+        if (BALL_CAMERA_ENABLED) startBallCamera(gp, player, ball);
         world.playSound(ball.getLocation(), Sound.BLOCK_NOTE_BLOCK_IRON_XYLOPHONE, SoundCategory.MASTER, 1f, 0.5f);
         return true;
+    }
+
+    private void startBallCamera(final GamePlayer gp, final Player player, final SulfurCube ball) {
+        if (player.getGameMode() == GameMode.SPECTATOR) return;
+        final GamePlayer.BallCamera camera = new GamePlayer.BallCamera(player.getGameMode(), player.getLocation());
+        player.setGameMode(GameMode.SPECTATOR);
+        if (player.getGameMode() != GameMode.SPECTATOR) return;
+        gp.setBallCamera(camera);
+        orientBallCamera(ball, ball.getVelocity());
+        player.setSpectatorTarget(ball);
+        if (!ball.equals(player.getSpectatorTarget())) leaveBallCamera(player, true);
+    }
+
+    Location leaveBallCamera(final Player player, final boolean returnToOrigin) {
+        final GamePlayer gp = getGamePlayer(player);
+        if (gp == null || gp.getBallCamera() == null) return null;
+        final GamePlayer.BallCamera camera = gp.getBallCamera();
+        gp.setBallCamera(null);
+        if (player.getGameMode() == GameMode.SPECTATOR) {
+            player.setSpectatorTarget(null);
+            player.setGameMode(camera.gameMode());
+        }
+        if (returnToOrigin && world.equals(player.getWorld())) teleport(player, camera.origin());
+        return camera.origin();
+    }
+
+    private void orientBallCamera(final SulfurCube ball, final Vector movement) {
+        if (movement.getX() * movement.getX() + movement.getZ() * movement.getZ() < 0.0004) return;
+        final float yaw = (float) Math.toDegrees(Math.atan2(-movement.getX(), movement.getZ()));
+        ball.setRotation(yaw, 0.0f);
+    }
+
+    private void returnPlayerToBall(final Player player, final Location ballLocation) {
+        final Location origin = leaveBallCamera(player, false);
+        Location destination = ballLocation.clone();
+        if (!canStandAt(player, destination)) {
+            Location nearest = null;
+            double nearestDistance = Double.POSITIVE_INFINITY;
+            for (int x = -2; x <= 2; x += 1) {
+                for (int z = -2; z <= 2; z += 1) {
+                    for (int y = -1; y <= 1; y += 1) {
+                        final Location candidate = new Location(world, ballLocation.getBlockX() + x + 0.5,
+                                                                ballLocation.getBlockY() + y, ballLocation.getBlockZ() + z + 0.5);
+                        final double distance = ballLocation.distanceSquared(candidate);
+                        if (distance < nearestDistance && canStandAt(player, candidate)) {
+                            nearest = candidate;
+                            nearestDistance = distance;
+                        }
+                    }
+                }
+            }
+            destination = nearest != null ? nearest : origin != null ? origin : player.getLocation();
+        }
+        if (destination.getX() != holeLocation.getX() || destination.getZ() != holeLocation.getZ()) {
+            directAtHole(destination);
+        } else {
+            destination.setYaw(player.getYaw());
+            destination.setPitch(0.0f);
+        }
+        teleport(player, destination);
+    }
+
+    private boolean canStandAt(final Player player, final Location location) {
+        if (location.getY() < world.getMinHeight() || location.getY() + 1.8 > world.getMaxHeight()) return false;
+        final double radius = player.getWidth() * 0.5;
+        final BoundingBox box = new BoundingBox(location.getX() - radius, location.getY(), location.getZ() - radius,
+                                                location.getX() + radius, location.getY() + Math.max(player.getHeight(), 1.8), location.getZ() + radius);
+        return BallPreview.chunksLoaded(world, box) && !isWet(location.getBlock()) && !Collision.collidesWithBlock(world, box)
+            && BallPreview.findSupport(world, box) != null;
     }
 
     public boolean onClubRightClick(final Player player) {
@@ -833,6 +907,8 @@ public final class Game {
         gp.setBallLocation(location);
         gp.setState(GamePlayer.State.FINISH);
         gp.setFinishedSince(now);
+        final Player finisher = gp.getPlayer();
+        if (finisher != null && world.equals(finisher.getWorld())) returnPlayerToBall(finisher, location);
         removeBall(gp);
         buildScoreLines();
         final int strokes = gp.getStrokeCount();
@@ -1025,6 +1101,13 @@ public final class Game {
             resetBall(gp, player, "Ball did not settle");
             return;
         }
+        if (gp.getBallCamera() != null) {
+            if (player.getGameMode() == GameMode.SPECTATOR && ball.equals(player.getSpectatorTarget())) {
+                orientBallCamera(ball, movement);
+            } else {
+                leaveBallCamera(player, true);
+            }
+        }
         ball.getChunk().addPluginChunkTicket(plugin);
         resizeBall(ball, location);
         gp.setLastFlightLocation(location);
@@ -1051,6 +1134,7 @@ public final class Game {
             gp.setDistance(Vec3i.of(location).toVec2i().roundedDistance(holeArea.getCenter().toVec2i()));
             gp.setState(GamePlayer.State.WAIT);
             gp.setWaitingSince(now);
+            returnPlayerToBall(player, location);
             updateBallCompass(player, gp);
         } else {
             gp.setSettledTicks(0);
@@ -1136,10 +1220,12 @@ public final class Game {
                 rescued = true;
             }
         }
+        returnPlayerToBall(player, gp.getBallLocation());
         removeBall(gp);
         gp.setState(GamePlayer.State.WAIT);
         gp.setWaitingSince(now);
         gp.setStrokeCooldown(now.plusSeconds(3));
+        ensureBall(gp);
         updateBallCompass(player, gp);
         player.sendMessage(text(message + (rescued ? ". Ball rescued at its last safe ground contact." : ". Returning to your last lie."), RED));
     }
@@ -1464,6 +1550,7 @@ public final class Game {
     }
 
     public void quit(Player player) {
+        leaveBallCamera(player, false);
         final GamePlayer gp = getGamePlayer(player);
         if (gp != null && gp.isPlaying() && !gp.isFinished()) {
             switch (state) {

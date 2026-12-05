@@ -21,9 +21,11 @@ import org.bukkit.event.entity.EntityChangeBlockEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityExhaustionEvent;
 import org.bukkit.event.entity.EntitySpawnEvent;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.world.ChunkLoadEvent;
 import org.bukkit.event.world.GenericGameEvent;
 import org.bukkit.inventory.EquipmentSlot;
@@ -34,6 +36,18 @@ public final class GameListener implements Listener {
 
     public void enable() {
         Bukkit.getPluginManager().registerEvents(this, plugin);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    private void onPlayerChangedWorld(final PlayerChangedWorldEvent event) {
+        final Game game = Game.in(event.getFrom());
+        if (game != null) game.leaveBallCamera(event.getPlayer(), false);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    private void onPlayerQuit(final PlayerQuitEvent event) {
+        final Game game = Game.in(event.getPlayer().getWorld());
+        if (game != null) game.leaveBallCamera(event.getPlayer(), true);
     }
 
     @EventHandler(ignoreCancelled = false, priority = EventPriority.LOWEST)

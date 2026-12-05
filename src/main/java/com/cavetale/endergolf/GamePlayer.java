@@ -11,6 +11,7 @@ import java.util.UUID;
 import lombok.Data;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.entity.ItemDisplay;
@@ -59,6 +60,7 @@ public final class GamePlayer {
     private GroundContact lastGroundContact;
     private Instant flightStart;
     private int settledTicks;
+    private BallCamera ballCamera;
 
     // Finished
     private Instant finishedSince;
@@ -72,6 +74,8 @@ public final class GamePlayer {
     private final Map<Vec3i, ItemDisplay> coins = new HashMap<>();
 
     record GroundContact(Location location, BoundingBox bounds) { }
+
+    record BallCamera(GameMode gameMode, Location origin) { }
 
     public enum State {
         INIT,
