@@ -1,5 +1,6 @@
 package com.cavetale.endergolf;
 
+import com.cavetale.core.util.CamelCase;
 import com.destroystokyo.paper.MaterialTags;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
@@ -43,7 +44,7 @@ public enum GroundType {
     private final TextColor color;
 
     public String getDisplayName() {
-        return name().substring(0, 1) + name().substring(1).toLowerCase();
+        return CamelCase.toCamelCase(" ", this);
     }
 
     public Component getDisplayComponent() {
