@@ -52,9 +52,10 @@ public final class GameListener implements Listener {
     @EventHandler(priority = EventPriority.LOWEST)
     private void onPrePlayerAttackEntity(final PrePlayerAttackEntityEvent event) {
         final Game game = Game.in(event.getPlayer().getWorld());
-        if (game == null || !game.isGolfBall(event.getAttacked())) return;
-        event.setCancelled(true);
-        game.hitBall(event.getPlayer(), event.getAttacked());
+        if (game == null) return;
+        if (game.hitBall(event.getPlayer(), event.getAttacked()) || game.isGolfBall(event.getAttacked())) {
+            event.setCancelled(true);
+        }
     }
 
     @EventHandler

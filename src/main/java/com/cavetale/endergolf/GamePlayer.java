@@ -48,7 +48,6 @@ public final class GamePlayer {
     // Stroke
     private Stroke stroke;
     private int strokeCount;
-    private GolfClub.Power power = GolfClub.Power.MEDIUM;
     private int clubRightClickTick = -2;
     private float strokeProgress; // bossbar
     private final List<ItemDisplay> previewEntities = new ArrayList<>();

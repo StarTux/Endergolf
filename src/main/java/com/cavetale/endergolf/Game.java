@@ -565,7 +565,7 @@ public final class Game {
                     teleport(player, directAtHole(gp.getBallLocation().clone().add(0.0, 1.0, 0.0)));
                     player.setGameMode(GameMode.ADVENTURE);
                     player.getInventory().clear();
-                    player.getInventory().setItem(0, GolfClub.createItemStack(gp.getPower()));
+                    player.getInventory().setItem(0, GolfClub.createItemStack());
                     player.getInventory().setHeldItemSlot(0);
                     player.getInventory().addItem(makeBallCompass());
                     player.getInventory().addItem(Mytems.BINOCULARS.createItemStack());
@@ -706,8 +706,7 @@ public final class Game {
 
     /**
      * Give the player a preview of where their ball might fly if they
-     * hit it.  We do not show a preview if the player does not target
-     * the ball or does not hold the club.
+     * hit it. Before locking aim, the player must target the ball.
      *
      * @param gp the GamePlayer
      * @param player the player
@@ -719,9 +718,9 @@ public final class Game {
         final Duration remainingStrokeTime = Duration.between(now, stroke.getEndTime());
         gp.setStrokeProgress((float) remainingStrokeTime.toMillis() / (float) totalStrokeTime.toMillis());
         if (!GolfClub.isClub(player.getInventory().getItemInMainHand())) return false;
-        final RayTraceResult rayTrace = rayTraceBall(player, gp.getBall());
-        if (rayTrace == null) return false;
-        final Vector velocity = getBallVelocity(rayTrace.getHitPosition(), gp);
+        final Vector direction = stroke.getAimDirection() != null ? stroke.getAimDirection() : getAimDirection(player, gp.getBall());
+        if (direction == null) return false;
+        final Vector velocity = getBallVelocity(direction, stroke, player.getPitch());
         gp.prepareNewPreview();
         BallPreview.draw(this, gp, player, velocity);
         gp.trimPreviewEntities();
@@ -784,13 +783,23 @@ public final class Game {
         if (!GolfClub.isClub(player.getInventory().getItemInMainHand())) return false;
         final GamePlayer gp = getGamePlayer(player);
         if (gp == null || gp.getState() != GamePlayer.State.STROKE || gp.getBall() == null) return false;
-        if (target != null && !target.equals(gp.getBall())) return false;
-        // Paper can report a right-click arm swing as a left click in Adventure mode.
-        if (Bukkit.getCurrentTick() - gp.getClubRightClickTick() <= 1) return false;
         final SulfurCube ball = gp.getBall();
-        final RayTraceResult rayTrace = rayTraceBall(player, ball);
-        if (rayTrace == null) return false;
-        final Vector velocity = getBallVelocity(rayTrace.getHitPosition(), gp);
+        if (!ball.isValid()) return false;
+        final Stroke stroke = gp.getStroke();
+        final int tick = Bukkit.getCurrentTick();
+        // Ignore the arm swing a right click can generate in Adventure mode.
+        if (tick - gp.getClubRightClickTick() <= 1) return false;
+        if (stroke.getAimDirection() == null) {
+            if (target != null && !target.equals(ball)) return false;
+            final Vector direction = getAimDirection(player, ball);
+            if (direction == null) return false;
+            stroke.lockAim(direction, player.getPitch(), tick);
+            player.playSound(player, Sound.UI_BUTTON_CLICK, SoundCategory.MASTER, 0.5f, 1f);
+            return true;
+        }
+        // A single click can produce both an attack and an interact event.
+        if (tick - stroke.getAimTick() <= 1) return true;
+        final Vector velocity = getBallVelocity(stroke.getAimDirection(), stroke, player.getPitch());
         gp.clearPreviewEntities();
         gp.setStroke(null);
         gp.setState(GamePlayer.State.FLIGHT);
@@ -813,10 +822,10 @@ public final class Game {
         // A right click on a target can also send a use-item packet.
         if (gp.getClubRightClickTick() != tick) {
             gp.setClubRightClickTick(tick);
-            final GolfClub.Power power = gp.getPower().next();
-            gp.setPower(power);
-            club.setData(DataComponentTypes.ITEM_MODEL, power.getModel());
-            player.playSound(player, Sound.UI_BUTTON_CLICK, SoundCategory.MASTER, 0.5f, 1f);
+            if (gp.getStroke().getAimDirection() != null) {
+                gp.getStroke().setAimDirection(null);
+                player.playSound(player, Sound.UI_BUTTON_CLICK, SoundCategory.MASTER, 0.5f, 0.8f);
+            }
         }
         return true;
     }
@@ -926,11 +935,27 @@ public final class Game {
         );
     }
 
-    private Vector getBallVelocity(final Vector hitPoint, final GamePlayer gp) {
-        final Vector direction = gp.getBall().getBoundingBox().getCenter().subtract(hitPoint);
-        direction.setY(Math.max(0.0, direction.getY()));
-        return direction.lengthSquared() < 1.0e-8
-            ? new Vector() : direction.normalize().multiply(gp.getPower().getStrength());
+    private Vector getAimDirection(final Player player, final SulfurCube ball) {
+        final RayTraceResult rayTrace = rayTraceBall(player, ball);
+        if (rayTrace == null) return null;
+        final Vector hitPoint = rayTrace.getHitPosition();
+        final BoundingBox box = ball.getBoundingBox();
+        final double hitHeight = (hitPoint.getY() - box.getMinY()) / box.getHeight();
+        final double loft = Math.toRadians(Math.clamp(45.0 - 55.0 * hitHeight, 0.0, 40.0));
+        final Vector awayFromHit = box.getCenter().subtract(hitPoint).setY(0.0);
+        final Vector direction;
+        if (awayFromHit.lengthSquared() < 1.0e-8) {
+            final Location facing = player.getEyeLocation();
+            facing.setPitch(0.0f);
+            direction = facing.getDirection();
+        } else {
+            direction = awayFromHit.normalize();
+        }
+        return direction.multiply(Math.cos(loft)).setY(Math.sin(loft));
+    }
+
+    private Vector getBallVelocity(final Vector direction, final Stroke stroke, final float pitch) {
+        return direction.clone().multiply(stroke.getPower(pitch) * Stroke.MAX_SPEED);
     }
 
     private void ensureBall(final GamePlayer gp) {
@@ -1130,13 +1155,21 @@ public final class Game {
                 event.bossbar(PlayerHudPriority.HIGH, text("Get Ready", GRAY), BossBar.Color.WHITE, BossBar.Overlay.PROGRESS, 0f);
                 break;
             case STROKE:
-                sidebar.add(textOfChildren(Mytems.MOUSE_LEFT, text(" Hit Ball", WHITE)));
-                sidebar.add(textOfChildren(Mytems.MOUSE_RIGHT, text(" Change Power", WHITE)));
-                final Component turn = textOfChildren(
-                    text("You're Up", GREEN),
-                    text(" | Power: ", GRAY),
-                    text(gp.getPower().getDisplayName(), WHITE)
-                );
+                final Stroke stroke = gp.getStroke();
+                final Component turn;
+                if (stroke.getAimDirection() == null) {
+                    sidebar.add(textOfChildren(Mytems.MOUSE_LEFT, text(" Lock Aim", WHITE)));
+                    turn = text("Aim at your ball", GREEN);
+                } else {
+                    sidebar.add(text("Look up/down for power", GRAY));
+                    sidebar.add(textOfChildren(Mytems.MOUSE_LEFT, text(" Shoot", WHITE)));
+                    sidebar.add(textOfChildren(Mytems.MOUSE_RIGHT, text(" Re-aim", WHITE)));
+                    final long powerPercent = Math.round(stroke.getPower(event.getPlayer().getPitch()) * 100.0);
+                    turn = textOfChildren(
+                        text("Power ", GRAY),
+                        text(powerPercent + "%", GREEN)
+                    );
+                }
                 event.bossbar(PlayerHudPriority.HIGH, turn, BossBar.Color.GREEN, BossBar.Overlay.NOTCHED_20, gp.getStrokeProgress());
                 break;
             case FLIGHT:
