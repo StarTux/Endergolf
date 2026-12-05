@@ -3,6 +3,7 @@ package com.cavetale.endergolf;
 import com.cavetale.core.struct.Cuboid;
 import com.cavetale.core.struct.Vec3i;
 import com.cavetale.mytems.util.Collision;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.Tag;
 import org.bukkit.World;
@@ -37,6 +38,21 @@ final class BallPreview {
             || movement.lengthSquared() > 0.0 && box.rayTrace(start, movement, movement.length()) != null;
     }
 
+    static boolean resize(final World world, final BoundingBox box, final double scale, final double desiredScale) {
+        if (scale == desiredScale) return false;
+        final double ratio = desiredScale / scale;
+        final double halfWidth = box.getWidthX() * ratio * 0.5;
+        final double halfDepth = box.getWidthZ() * ratio * 0.5;
+        final double x = box.getCenterX();
+        final double y = box.getMinY();
+        final double z = box.getCenterZ();
+        final BoundingBox resized = new BoundingBox(x - halfWidth, y, z - halfDepth,
+                                                    x + halfWidth, y + box.getHeight() * ratio, z + halfDepth);
+        if (desiredScale > scale && (!chunksLoaded(world, resized) || Collision.collidesWithBlock(world, resized))) return false;
+        box.copy(resized);
+        return true;
+    }
+
     static void draw(final Game game, final GamePlayer gp, final Player player, final Vector velocity) {
         final World world = game.getWorld();
         final SulfurCube ball = gp.getBall();
@@ -45,6 +61,7 @@ final class BallPreview {
         final double airDrag = friction(0.91, ball.getAttribute(Attribute.AIR_DRAG_MODIFIER).getValue());
         final double frictionModifier = ball.getAttribute(Attribute.FRICTION_MODIFIER).getValue();
         final double bounciness = ball.getAttribute(Attribute.BOUNCINESS).getValue();
+        double scale = ball.getAttribute(Attribute.SCALE).getBaseValue();
         for (int tick = 0; tick < 60; tick += 1) {
             final BoundingBox sweep = box.clone().expandDirectional(velocity).expand(0.05);
             if (!chunksLoaded(world, sweep) || box.getMinY() < world.getMinHeight()) break;
@@ -63,7 +80,8 @@ final class BallPreview {
             final Vector movement = new Vector(dx, dy, dz);
             final Vector end = box.getCenter();
             final boolean hole = crosses(game.getHoleArea(), start.clone().setY(box.getMinY() - dy), movement);
-            final Block block = end.toLocation(world).getBlock();
+            final Location location = end.toLocation(world);
+            final Block block = location.getBlock();
             final boolean hazard = block.isLiquid() || game.isInDeadZone(Vec3i.of(block));
             final boolean collision = dx != velocity.getX() || dz != velocity.getZ() || dy != velocity.getY() && velocity.getY() > 0;
             if (movement.lengthSquared() > 0.01 || hole || hazard || collision) {
@@ -73,6 +91,9 @@ final class BallPreview {
                 gp.pushPreviewEntity(end.toLocation(world), player, hole || hazard || collision);
             }
             if (hole || hazard) break;
+            location.setY(box.getMinY());
+            final double desiredScale = game.getBallScale(location);
+            if (resize(world, box, scale, desiredScale)) scale = desiredScale;
             final Block landing = findSupport(world, box);
             final boolean grounded = landing != null && velocity.getY() <= 0.0;
             if (grounded && movement.lengthSquared() < 0.0004 && velocity.lengthSquared() < 0.01) break;

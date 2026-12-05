@@ -48,6 +48,7 @@ import org.bukkit.Chunk;
 import org.bukkit.Difficulty;
 import org.bukkit.GameMode;
 import org.bukkit.GameRule;
+import org.bukkit.GameRules;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.Particle;
@@ -55,11 +56,12 @@ import org.bukkit.Sound;
 import org.bukkit.SoundCategory;
 import org.bukkit.World;
 import org.bukkit.attribute.Attribute;
+import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockState;
 import org.bukkit.block.Sign;
-import org.bukkit.block.sign.Side;
 import org.bukkit.block.data.Waterlogged;
+import org.bukkit.block.sign.Side;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.SulfurCube;
@@ -102,6 +104,10 @@ import static net.kyori.adventure.title.Title.title;
  */
 @Data
 public final class Game {
+    private static final double BALL_SCALE = 1.0;
+    private static final double PUTTING_SCALE = 0.5;
+    private static final double PUTTING_DISTANCE_SQUARED = 64.0;
+
     private final EndergolfPlugin plugin;
     private final BuildWorld buildWorld;
     private MapReview mapReview;
@@ -197,8 +203,8 @@ public final class Game {
         world.setDifficulty(Difficulty.PEACEFUL);
         world.setGameRule(GameRule.DO_DAYLIGHT_CYCLE, false);
         world.setGameRule(GameRule.DO_WEATHER_CYCLE, false);
-        world.setGameRule(GameRule.FALL_DAMAGE, false);
-        world.setGameRule(GameRule.DROWNING_DAMAGE, false);
+        world.setGameRule(GameRules.FALL_DAMAGE, false);
+        world.setGameRule(GameRules.DROWNING_DAMAGE, false);
         world.setGameRule(GameRule.PVP, false);
         world.setGameRule(GameRule.FIRE_DAMAGE, false);
         world.setViewDistance(32);
@@ -300,6 +306,8 @@ public final class Game {
         if (par == 0) {
             setPar(Math.max(3, (distance - 1) / 50 + 1));
         }
+        final Material teeMaterial = teeVector.add(0, -1, 0).toBlock(world).getType();
+        final boolean canEquipTeeMaterial = canEquipBallMaterial(teeMaterial);
         // Players
         for (GamePlayer gp : List.copyOf(players.values())) {
             final Player player = gp.getPlayer();
@@ -308,6 +316,7 @@ public final class Game {
                 continue;
             }
             gp.setBallLocation(teeVector.toCenterFloorLocation(world));
+            if (canEquipTeeMaterial) gp.setBallMaterial(teeMaterial);
             gp.setDistance(distance);
             gp.updateWind();
             teleport(player, directAtHole(world.getSpawnLocation()));
@@ -928,7 +937,8 @@ public final class Game {
         if (gp.getBall() != null && gp.getBall().isValid()) return;
         gp.setBall(world.spawn(gp.getBallLocation(), SulfurCube.class, ball -> {
                 ball.setAdult();
-                ball.getAttribute(Attribute.SCALE).setBaseValue(0.5);
+                ball.getAttribute(Attribute.SCALE).setBaseValue(gp.getStrokeCount() == 0 ? BALL_SCALE : PUTTING_SCALE);
+                if (gp.getStrokeCount() > 0) resizeBall(ball, gp.getBallLocation());
                 ball.setCollidable(false);
                 ball.setInvulnerable(true);
                 ball.setSilent(true);
@@ -936,6 +946,25 @@ public final class Game {
                 ball.setEquipped(new ItemStack(gp.getBallMaterial()));
                 Entities.setTransient(ball);
             }));
+    }
+
+    double getBallScale(final Location location) {
+        return holeLocation.distanceSquared(location) <= PUTTING_DISTANCE_SQUARED ? PUTTING_SCALE : BALL_SCALE;
+    }
+
+    private void resizeBall(final SulfurCube ball, final Location location) {
+        final AttributeInstance scale = ball.getAttribute(Attribute.SCALE);
+        final double desiredScale = getBallScale(location);
+        if (BallPreview.resize(world, ball.getBoundingBox(), scale.getBaseValue(), desiredScale)) {
+            scale.setBaseValue(desiredScale);
+        }
+    }
+
+    private boolean canEquipBallMaterial(final Material material) {
+        final ItemType itemType = material.asItemType();
+        return material != Material.TNT && material != Material.MAGMA_BLOCK && itemType != null
+            && RegistryAccess.registryAccess().getRegistry(RegistryKey.ITEM).getTag(ItemTypeTagKeys.SULFUR_CUBE_SWALLOWABLE)
+            .contains(TypedKey.create(RegistryKey.ITEM, itemType.key()));
     }
 
     private void removeBall(final GamePlayer gp) {
@@ -974,17 +1003,16 @@ public final class Game {
             return;
         }
         ball.getChunk().addPluginChunkTicket(plugin);
+        resizeBall(ball, location);
         gp.setLastFlightLocation(location);
+        if (!Vec3i.of(previous).equals(Vec3i.of(location))) updateBallCompass(player, gp);
         final Block support = BallPreview.findSupport(world, ball.getBoundingBox());
         if (support != null && movement.lengthSquared() < 0.0004 && ball.getVelocity().lengthSquared() < 0.01) {
             gp.setSettledTicks(gp.getSettledTicks() + 1);
             if (gp.getSettledTicks() < 5) return;
             final Material material = support.getType();
-            final ItemType itemType = material.asItemType();
             gp.setPreviousBallMaterial(gp.getBallMaterial());
-            if (material != Material.TNT && material != Material.MAGMA_BLOCK && itemType != null
-                && RegistryAccess.registryAccess().getRegistry(RegistryKey.ITEM).getTag(ItemTypeTagKeys.SULFUR_CUBE_SWALLOWABLE)
-                .contains(TypedKey.create(RegistryKey.ITEM, itemType.key()))) {
+            if (canEquipBallMaterial(material)) {
                 gp.setBallMaterial(material);
                 ball.setEquipped(new ItemStack(material));
             }
@@ -1011,6 +1039,7 @@ public final class Game {
         gp.setState(GamePlayer.State.WAIT);
         gp.setWaitingSince(now);
         gp.setStrokeCooldown(now.plusSeconds(3));
+        updateBallCompass(player, gp);
         player.sendMessage(text(message + ". Returning to your last lie.", RED));
     }
 
@@ -1135,13 +1164,7 @@ public final class Game {
         }
         final GamePlayer gp = getGamePlayer(event.getPlayer());
         if (gp != null && gp.isPlaying()) {
-            final Location ballLocation;
-            if (gp.getState() == GamePlayer.State.FLIGHT && gp.getBall() != null) {
-                ballLocation = gp.getBall().getLocation();
-            } else {
-                ballLocation = gp.getBallLocation().clone();
-            }
-            event.addCursor(MapCursor.Type.PLAYER_OFF_LIMITS, ballLocation, text("ball"));
+            event.addCursor(MapCursor.Type.PLAYER_OFF_LIMITS, getCurrentBallLocation(gp), text("ball"));
         }
     }
 
@@ -1150,7 +1173,7 @@ public final class Game {
         if (gp == null || !gp.isPlaying() || gp.isFinished() || gp.isDisqualified() || gp.isObsolete()) {
             player.setGameMode(GameMode.SPECTATOR);
         } else {
-            teleport(player, directAtHole(gp.getBallLocation().clone().add(0.0, 1.0, 0.0)));
+            teleport(player, directAtHole(getCurrentBallLocation(gp).add(0.0, 1.0, 0.0)));
         }
         player.playSound(player, Sound.ENTITY_ENDERMAN_TELEPORT, SoundCategory.MASTER, 1f, 1f);
     }
@@ -1186,8 +1209,7 @@ public final class Game {
         item.setData(DataComponentTypes.CUSTOM_NAME, text("Ball Compass", LIGHT_PURPLE));
         final List<Component> lore = List.of(
             text(tiny("Always points to your"), GRAY).decoration(ITALIC, false),
-            text(tiny("ball as long as it is"), GRAY).decoration(ITALIC, false),
-            text(tiny("on the ground."), GRAY).decoration(ITALIC, false),
+            text(tiny("ball, even in flight."), GRAY).decoration(ITALIC, false),
             empty(),
             textOfChildren(Mytems.MOUSE_RIGHT, text(" Teleport", GRAY)).decoration(ITALIC, false)
         );
@@ -1196,10 +1218,16 @@ public final class Game {
         return item;
     }
 
-    public void updateBallCompass(Player player, GamePlayer gp) {
+    private Location getCurrentBallLocation(final GamePlayer gp) {
+        final SulfurCube ball = gp.getBall();
+        return ball != null && ball.isValid() ? ball.getLocation() : gp.getBallLocation().clone();
+    }
+
+    public void updateBallCompass(final Player player, final GamePlayer gp) {
+        final Location location = getCurrentBallLocation(gp);
         for (ItemStack item : player.getInventory()) {
             if (item == null || item.getType() != Material.COMPASS) continue;
-            item.setData(DataComponentTypes.LODESTONE_TRACKER, lodestoneTracker().tracked(false).location(gp.getBallLocation()));
+            item.setData(DataComponentTypes.LODESTONE_TRACKER, lodestoneTracker().tracked(false).location(location));
         }
     }
 
