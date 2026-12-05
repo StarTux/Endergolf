@@ -772,6 +772,7 @@ public final class Game {
                     // Collect coin
                     gp.getCoins().remove(playerVector).remove();
                     plugin.getSaveTag().addScore(gp.getUuid(), 1);
+                    plugin.saveSaveTag();
                     plugin.computeHighscore();
                     log(player.getName() + " collected coin at " + playerVector);
                     player.playSound(playerVector.toCenterLocation(world), Sound.ENTITY_ITEM_PICKUP, SoundCategory.MASTER, 0.5f, 2f);
@@ -1484,6 +1485,7 @@ public final class Game {
                     plugin.getSaveTag().addScore(gp.getUuid(), bonus);
                 }
             }
+            plugin.saveSaveTag();
             plugin.computeHighscore();
             final String command = "ml add " + String.join(" ", commandNames);
             log("Issuing console command: " + command);

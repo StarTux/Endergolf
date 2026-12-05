@@ -6,10 +6,14 @@ import com.cavetale.fam.trophy.Highscore;
 import com.cavetale.mytems.item.trophy.TrophyCategory;
 import com.winthier.sql.SQLDatabase;
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.util.List;
 import lombok.Getter;
 import net.kyori.adventure.text.Component;
 import org.bukkit.plugin.java.JavaPlugin;
+import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
+import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 import static net.kyori.adventure.text.Component.text;
 import static net.kyori.adventure.text.Component.textOfChildren;
 import static net.kyori.adventure.text.format.NamedTextColor.*;
@@ -64,7 +68,14 @@ public final class EndergolfPlugin extends JavaPlugin {
     public void saveSaveTag() {
         if (saveTag == null) return;
         getDataFolder().mkdirs();
-        Json.save(new File(getDataFolder(), "tag.json"), saveTag);
+        final File file = new File(getDataFolder(), "tag.json");
+        final File temporaryFile = new File(getDataFolder(), "tag.json.tmp");
+        Json.save(temporaryFile, saveTag);
+        try {
+            Files.move(temporaryFile.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING);
+        } catch (IOException ioe) {
+            throw new IllegalStateException("Saving " + file, ioe);
+        }
     }
 
     public void computeHighscore() {
